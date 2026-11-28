@@ -59,7 +59,7 @@ def get_settings() -> Settings:
         sprites_gateway_list_url=env("SPRITES_GATEWAY_LIST_URL", "https://api.sprites.dev/v1/gateway/list"),
         product_source=env("ROOMFIT_PRODUCT_SOURCE", "web").lower(),
         apify_gateway_url=env("APIFY_GATEWAY_URL") or None,
-        apify_actor=env("APIFY_ACTOR", "apify~e-commerce-scraping-tool"),
+        apify_actor=env("APIFY_ACTOR", "apify~google-search-scraper"),
         walkway_cm=float(env("ROOMFIT_WALKWAY_CM", "60")),
         over_budget_tolerance=float(env("ROOMFIT_OVER_BUDGET_TOLERANCE", "0.15")),
         telegram_bot_token=env("TELEGRAM_BOT_TOKEN") or None,

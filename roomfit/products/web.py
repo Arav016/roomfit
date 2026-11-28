@@ -1,0 +1,139 @@
+"""Find live deals with Claude's web search, and read real dimensions off product pages.
+
+Claude searches, opens the product pages to read the exact dimensions and
+current price, then hands back a structured list through a strict
+``report_products`` tool. Inches are converted to cm here in code, not by
+the model.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date
+
+from ..llm import create_message, ensure_not_refused
+from .base import Product, ProductSearchError, SearchResult, to_cm
+
+log = logging.getLogger(__name__)
+
+MAX_CONTINUATIONS = 6
+
+REPORT_TOOL = {
+    "name": "report_products",
+    "description": "Report the products you found. Call this exactly once, at the end, with every candidate.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["products", "search_notes"],
+        "properties": {
+            "search_notes": {"type": "string", "description": "what you searched, and what was hard to find"},
+            "products": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["title", "retailer", "url", "price", "currency", "original_price", "deal_note",
+                                 "width", "depth", "height", "unit", "dims_source", "image_url"],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "retailer": {"type": "string"},
+                        "url": {"type": "string"},
+                        "price": {"type": "number", "description": "current price you saw on the page"},
+                        "currency": {"type": "string"},
+                        "original_price": {"type": ["number", "null"], "description": "pre-sale price if shown"},
+                        "deal_note": {"type": "string", "description": "e.g. 'Black Friday: 30% off until Dec 2'"},
+                        "width": {"type": ["number", "null"], "description": "side to side, as listed"},
+                        "depth": {"type": ["number", "null"], "description": "front to back, as listed"},
+                        "height": {"type": ["number", "null"]},
+                        "unit": {"type": "string", "enum": ["cm", "in"]},
+                        "dims_source": {"type": "string", "enum": ["listing", "unknown"]},
+                        "image_url": {"type": ["string", "null"]},
+                    },
+                },
+            },
+        },
+    },
+}
+
+SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide whether a product physically fits in their room based on the dimensions you report, so:
+- Only report dimensions you actually read on the retailer's product page or spec sheet (dims_source "listing"). Never guess or "typical" them; if you can't find them use null and dims_source "unknown".
+- Report the overall assembled dimensions (including arms, legs and headboards), in the unit the page uses.
+- Report the price you actually saw. If a sale price and an original price are both shown, give both.
+- Prefer major retailers that ship to the shopper's country. Never invent products, prices or URLs."""
+
+
+def search_web(category: str, description: str, budget: float | None, currency: str = "USD",
+               tolerance: float = 0.15, max_results: int = 8, country: str = "US") -> SearchResult:
+    ceiling = f"{currency} {budget * (1 + tolerance):,.0f}" if budget else "any price"
+    budget_txt = f"{currency} {budget:,.0f}" if budget else "no fixed budget"
+    prompt = f"""Today is {date.today():%A %B %d, %Y}: Black Friday / Cyber Monday sale season.
+
+Find up to {max_results} {category} products currently for sale that match: "{description}".
+Shopper's budget: {budget_txt}. Include options up to {ceiling} (a few just over budget are useful, the shopper will be told clearly that they're over). Shipping to: {country}.
+
+Fit in a real room is the priority, so:
+1. Search for current deals ({category} Black Friday deals, sale pages at big retailers).
+2. Open each promising product page and read its exact assembled dimensions (W x D x H) and current price.
+3. Aim for a spread of sizes, including some compact options, so at least some are likely to fit a small room.
+4. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
+
+    tools = [
+        {"type": "web_search_20260209", "name": "web_search", "max_uses": 8},
+        {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 12},
+        REPORT_TOOL,
+    ]
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    for _ in range(MAX_CONTINUATIONS + 1):
+        msg = create_message(
+            max_tokens=16000,
+            system=SYSTEM,
+            tools=tools,
+            tool_choice={"type": "auto"},
+            messages=messages,
+            output_config={"effort": "medium"},
+        )
+        ensure_not_refused(msg)
+        call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
+                     and b.name == "report_products"), None)
+        if call is not None:
+            return _parse(call.input, currency)
+        if msg.stop_reason == "pause_turn":
+            # The server-side search loop hit its iteration cap; resend to resume.
+            messages = [messages[0], {"role": "assistant", "content": msg.content}]
+            continue
+        # Finished without reporting: ask for the report explicitly.
+        messages.append({"role": "assistant", "content": msg.content})
+        messages.append({"role": "user", "content": "Now call report_products with what you found."})
+    raise ProductSearchError("The deal search didn't return a product list. Try again in a moment.")
+
+
+def _parse(data: dict, currency: str) -> SearchResult:
+    products, without = [], []
+    for raw in data.get("products", []):
+        try:
+            unit = raw.get("unit") or "in"
+            p = Product(
+                title=raw["title"].strip(),
+                retailer=raw.get("retailer", "").strip(),
+                url=raw.get("url", "").strip(),
+                price=float(raw["price"]),
+                currency=raw.get("currency") or currency,
+                original_price=raw.get("original_price"),
+                deal_note=raw.get("deal_note", ""),
+                width_cm=to_cm(raw.get("width"), unit),
+                depth_cm=to_cm(raw.get("depth"), unit),
+                height_cm=to_cm(raw.get("height"), unit),
+                dims_source=raw.get("dims_source", "unknown"),
+                image_url=raw.get("image_url"),
+                source="web",
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            log.warning("skipping malformed product %s: %s", raw, exc)
+            continue
+        if p.has_dims and p.dims_source == "listing":
+            products.append(p)
+        else:
+            p.dims_source = "unknown"
+            without.append(p)
+    return SearchResult(products=products, source="web", notes=data.get("search_notes", ""), without_dims=without)

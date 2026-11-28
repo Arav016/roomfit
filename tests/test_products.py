@@ -1,0 +1,62 @@
+from types import SimpleNamespace
+
+from roomfit.products import check_budget, search_products
+from roomfit.products import web as web_mod
+from roomfit.products.base import Product, to_cm
+
+
+def test_budget_labels():
+    assert check_budget(180, 200, 0.15).status == "within_budget"
+    b = check_budget(220, 200, 0.15)
+    assert b.status == "slightly_over_budget" and round(b.over_pct) == 10
+    assert "OVER" in b.text()
+    assert check_budget(300, 200, 0.15).status == "over_budget"
+    assert check_budget(300, None, 0.15).status == "no_budget"
+
+
+def test_inches_converted_in_code():
+    assert to_cm(30, "in") == 76.2
+    assert to_cm(30, "cm") == 30
+    assert to_cm(None, "in") is None
+
+
+def test_product_ids_are_stable_and_dims_text():
+    a = Product(title="Desk", retailer="R", url="u", price=10, width_cm=100, depth_cm=50, height_cm=75)
+    b = Product(title="Desk", retailer="R", url="u", price=12)
+    assert a.id == b.id
+    assert "100 W x 50 D x 75 H cm" in a.dims_text()
+    assert b.dims_text() == "dimensions not listed"
+
+
+def test_demo_catalog_search():
+    res = search_products("desk", "compact desk", 150, source="demo")
+    assert res.products and all(p.category == "desk" for p in res.products)
+    assert "DEMO" in res.notes
+
+
+def test_web_search_parses_report_tool_and_separates_unknown_dims(monkeypatch):
+    report = SimpleNamespace(type="tool_use", name="report_products", id="tu1", input={
+        "search_notes": "searched sale pages",
+        "products": [
+            {"title": "Oak desk", "retailer": "Shop", "url": "https://shop/1", "price": 149.0, "currency": "USD",
+             "original_price": 199.0, "deal_note": "BF 25% off", "width": 47.2, "depth": 23.6, "height": 29.5,
+             "unit": "in", "dims_source": "listing", "image_url": None},
+            {"title": "Mystery desk", "retailer": "Shop", "url": "https://shop/2", "price": 99.0, "currency": "USD",
+             "original_price": None, "deal_note": "", "width": None, "depth": None, "height": None,
+             "unit": "in", "dims_source": "unknown", "image_url": None},
+        ]})
+    calls = []
+
+    def fake_create(**kw):
+        calls.append(kw)
+        if len(calls) == 1:  # first turn: the server-side search loop paused
+            return SimpleNamespace(stop_reason="pause_turn", content=[SimpleNamespace(type="server_tool_use")])
+        return SimpleNamespace(stop_reason="tool_use", content=[report])
+
+    monkeypatch.setattr(web_mod, "create_message", fake_create)
+    res = web_mod.search_web("desk", "oak desk", 150)
+    assert len(calls) == 2
+    assert calls[1]["messages"][1]["role"] == "assistant"  # resumed the paused turn, no extra user msg
+    assert [p.title for p in res.products] == ["Oak desk"]
+    assert res.products[0].width_cm == 119.9
+    assert [p.title for p in res.without_dims] == ["Mystery desk"]
