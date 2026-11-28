@@ -100,6 +100,8 @@ class FitResult:
     spare_cm: float | None = None
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Widest version of this item (same depth and height) that would fit with nothing moved.
+    max_width_as_is_cm: float | None = None
 
     def summary(self, room: Room) -> str:
         if self.status == "does_not_fit":
@@ -119,6 +121,8 @@ class FitResult:
             "spare_cm": None if self.spare_cm is None else round(self.spare_cm),
             "reasons": self.reasons,
             "warnings": self.warnings,
+            "max_width_that_fits_as_is_cm": None if self.max_width_as_is_cm is None
+            else round(self.max_width_as_is_cm),
         }
 
 
@@ -395,8 +399,25 @@ class FitChecker:
         gaps += [v for k, v in sides.items() if v > 1 and k != p.wall]
         return min(gaps) if gaps else 999.0
 
-    def _respec(self, obj: RoomObject) -> ItemSpec:
-        return ItemSpec(obj.name, obj.w, obj.d, obj.h, obj.category, front_clearance=obj.clearance)
+    def max_width_as_is(self, spec: ItemSpec, floor: float = 30.0) -> float | None:
+        """Binary-search the widest variant (same depth/height) that fits with nothing moved."""
+        base = Scene.of(self.room)
+
+        def fits(width: float) -> bool:
+            trial = ItemSpec(spec.name, width, spec.depth, spec.height, spec.category, spec.needs_wall,
+                             spec.front_clearance)
+            return self._place(base, trial) is not None
+
+        lo, hi = floor, spec.width
+        if not fits(lo):
+            return None
+        while hi - lo > 5:
+            mid = (lo + hi) / 2
+            if fits(mid):
+                lo = mid
+            else:
+                hi = mid
+        return float(int(lo // 5) * 5)
 
     def _object_spec_for_wall(self, obj: RoomObject) -> list[ItemSpec]:
         """An existing object's footprint can be re-oriented when moved."""
@@ -434,6 +455,7 @@ class FitChecker:
             self._tightness_warning(res)
             return res
 
+        res.max_width_as_is_cm = self.max_width_as_is(spec)
         moves = self._search_rearrangement(base, spec)
         if moves is not None:
             placement, mv = moves
@@ -446,6 +468,9 @@ class FitChecker:
             return res
 
         res.reasons.extend(self._explain_failure(spec))
+        if res.max_width_as_is_cm is not None:
+            res.reasons.append(f"a {spec.category.replace('_', ' ')} up to about {res.max_width_as_is_cm:.0f} cm wide "
+                               f"(at this depth) would fit; this one is {spec.width:.0f} cm")
         return res
 
     def _search_rearrangement(self, base: Scene, spec: ItemSpec) -> tuple[Placement, list[Move]] | None:

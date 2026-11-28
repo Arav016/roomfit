@@ -80,3 +80,15 @@ def test_search_is_fast(bedroom):
     for spec in [ItemSpec("Sofa", 200, 90, 85, "sofa"), ItemSpec("Sectional", 280, 160, 85, "sofa")]:
         fc.check(spec)
     assert time.perf_counter() - t < 5
+
+
+def test_no_fit_suggests_a_size_that_would(bedroom):
+    from roomfit.samples import sample_bedroom
+    room = sample_bedroom()
+    r = check_fit(room, ItemSpec("Three-seat sofa", 210, 92, 86, "sofa"))
+    assert r.status == "does_not_fit"
+    assert r.max_width_as_is_cm is not None and r.max_width_as_is_cm < 210
+    assert any("would fit" in x for x in r.reasons)
+    # And the suggestion is honest: that width really fits as-is.
+    smaller = check_fit(room, ItemSpec("Loveseat", r.max_width_as_is_cm, 92, 86, "sofa"))
+    assert smaller.status == "fits"
