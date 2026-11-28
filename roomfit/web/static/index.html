@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoomFit: deals that fit your room</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='4' width='24' height='24' rx='4' fill='%23e8892b'/><rect x='9' y='15' width='9' height='8' fill='white'/></svg>">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="importmap">
+    {"imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }}
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>RoomFit</h1>
+        <p>Black Friday deals that actually fit your room</p>
+      </div>
+    </div>
+    <div class="status" id="status">connecting...</div>
+  </header>
+
+  <main class="grid">
+    <section class="card room" aria-label="Your room">
+      <div class="room-head">
+        <select id="roomSelect" aria-label="Choose a room"></select>
+        <div class="tabs" role="tablist">
+          <button role="tab" class="tab active" data-view="3d">3D</button>
+          <button role="tab" class="tab" data-view="plan">Floor plan</button>
+        </div>
+      </div>
+
+      <div class="viewer-wrap">
+        <div id="viewer3d" class="viewer"></div>
+        <img id="planImg" class="viewer plan hidden" alt="Top-down floor plan of the room">
+        <div id="emptyRoom" class="empty">
+          <h2>No room yet</h2>
+          <p>Film a slow walk around your room (30-60 s): every wall, the corners, doors and windows. RoomFit measures it and builds a 3D model.</p>
+          <div class="empty-actions">
+            <button class="primary" id="openScan">Scan my room</button>
+            <button class="ghost" id="useSample">Try a sample room</button>
+          </div>
+        </div>
+        <div id="viewerBanner" class="banner hidden"></div>
+      </div>
+
+      <div class="room-foot">
+        <span id="roomMeta" class="meta"></span>
+        <button class="ghost small" id="openScan2">Scan a new room</button>
+      </div>
+
+      <form id="scanForm" class="scan hidden">
+        <h3>Scan a room</h3>
+        <label class="drop" id="drop">
+          <input type="file" id="scanFiles" accept="video/*,image/*" multiple required>
+          <span id="dropText">Choose a video (or a few photos) of your room</span>
+        </label>
+        <label>Room name <input id="scanName" placeholder="e.g. Bedroom"></label>
+        <label>A measurement you know (optional, improves accuracy)
+          <input id="scanHint" placeholder="e.g. the wall with the window is 3.4 m; the bed is a queen"></label>
+        <div class="row">
+          <button class="primary" type="submit" id="scanBtn">Upload and scan</button>
+          <button class="ghost" type="button" id="cancelScan">Cancel</button>
+        </div>
+        <div id="scanStatus" class="scan-status" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <section class="card chat" aria-label="Chat with your agent">
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="msg bot intro">
+          Hi! I'm your RoomFit agent. Tell me what you want to buy and your budget, e.g. <em>"a desk under $200"</em>. I'll hunt this week's deals and only recommend things that fit your room. If something fits once you move a piece of furniture, I'll show you the new layout.
+        </div>
+      </div>
+      <div class="chips" id="chips">
+        <button>Find me a desk under $200</button>
+        <button>A bookshelf under $80</button>
+        <button>Will a 210 x 95 cm sofa fit?</button>
+        <button>A dresser under $250</button>
+      </div>
+      <form id="chatForm" class="composer">
+        <textarea id="chatInput" rows="1" placeholder="What are you looking for?" aria-label="Message"></textarea>
+        <button class="primary" type="submit" id="sendBtn">Send</button>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="tokenDialog">
+    <form method="dialog">
+      <h3>Access token</h3>
+      <p>This RoomFit is private. Enter the access token you set as ROOMFIT_ACCESS_TOKEN.</p>
+      <input id="tokenInput" type="password" autocomplete="off">
+      <button class="primary" value="ok">Continue</button>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
