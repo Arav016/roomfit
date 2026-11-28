@@ -129,7 +129,7 @@ python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activa
 pip install -e ".[dev]"
 export ANTHROPIC_API_KEY=sk-ant-...               # off a Sprite, use a key directly
 uvicorn roomfit.web.app:app --reload --port 8080
-pytest                                            # 38 tests, no network or API key needed
+pytest                                            # 39 tests, no network or API key needed
 ```
 
 Set `ROOMFIT_PRODUCT_SOURCE=demo` to try the fit engine and UI against the bundled fake

@@ -47,3 +47,30 @@ def test_room_and_chat_roundtrip(tmp_path, monkeypatch, bedroom):
     chat["history"].append({"role": "user", "content": "hi"})
     store.save_chat(chat)
     assert store.load_chat("telegram:42")["history"][0]["content"] == "hi"
+
+
+def test_gateway_client_sends_no_auth_headers(monkeypatch):
+    import anthropic
+    import httpx2
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("ANTHROPIC_GATEWAY_URL", "https://api.sprites.dev/v1/gateway/anthropic/conn_x")
+    get_settings.cache_clear()
+    llm.get_client.cache_clear()
+    seen = {}
+
+    def handler(req):
+        seen["headers"] = {k.lower() for k in req.headers}
+        seen["url"] = str(req.url)
+        return httpx2.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": "x", "stop_reason": "end_turn",
+            "stop_sequence": None, "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    client = llm.get_client()
+    client = client.with_options(http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))
+    client.messages.create(model="claude-opus-5-5", max_tokens=5, messages=[{"role": "user", "content": "hi"}])
+    llm.get_client.cache_clear()
+    assert seen["url"] == "https://api.sprites.dev/v1/gateway/anthropic/conn_x/v1/messages"
+    assert "x-api-key" not in seen["headers"] and "authorization" not in seen["headers"]

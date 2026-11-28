@@ -73,9 +73,13 @@ def get_client() -> anthropic.Anthropic:
     base = s.anthropic_gateway_url or discover_gateway("anthropic")
     if base:
         log.info("Using Claude through the Sprites gateway: %s", base)
-        # The gateway authenticates the Sprite and injects the real key, so the
-        # SDK's key is a placeholder that never leaves the platform.
-        return anthropic.Anthropic(base_url=base, api_key="sprites-connector", max_retries=3)
+        # The gateway authenticates the Sprite from its request signature and
+        # injects the real key, and it expects no auth headers from us. The SDK
+        # insists on a key, so give it a placeholder and strip both auth headers.
+        return anthropic.Anthropic(
+            base_url=base, api_key="sprites-connector", max_retries=3,
+            default_headers={"X-Api-Key": anthropic.Omit(), "Authorization": anthropic.Omit()},
+        )
     raise LLMNotConfigured(
         "No Claude access configured. On a Sprite, add the Anthropic connector in the Fly.io dashboard "
         "(or set ANTHROPIC_GATEWAY_URL). Locally, set ANTHROPIC_API_KEY."
