@@ -73,6 +73,7 @@ button.small { padding: 5px 10px; font-size: 13px; }
 .msg.user { align-self: flex-end; background: var(--ink); color: #fff; border-bottom-right-radius: 4px; }
 .msg.bot { align-self: flex-start; background: var(--bg); border-bottom-left-radius: 4px; }
 .msg.bot a { color: var(--accent-ink); }
+.msg.intro { white-space: normal; }
 .msg.thinking { color: var(--muted); font-style: italic; }
 .msg.error { background: #fdecea; color: #8a1c12; }
 .layouts { display: grid; gap: 10px; margin-top: 10px; white-space: normal; }

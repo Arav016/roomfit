@@ -105,8 +105,10 @@ export class RoomViewer {
     // Openings on the walls
     for (const op of room.openings || []) {
       const isWin = op.kind === "window";
-      const h = isWin ? Math.min(op.height || 100, wallH - (op.sill || 0) + 40) : wallH + 2;
-      const y = isWin ? (op.sill || 0) + h / 2 : h / 2;
+      // Walls are cut down to wallH, so clip windows to the visible wall.
+      const bottom = isWin ? Math.min(op.sill || 0, wallH - 30) : 0;
+      const top = isWin ? Math.min((op.sill || 0) + (op.height || 100), wallH) : wallH;
+      const h = Math.max(top - bottom, 20), y = bottom + h / 2;
       const mat = new THREE.MeshStandardMaterial({ color: isWin ? 0x6fb6ee : 0x9a6a3c, transparent: true, opacity: isWin ? .7 : .9 });
       const along = op.offset + op.width / 2;
       let m;
