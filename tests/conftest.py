@@ -23,3 +23,14 @@ def bedroom() -> Room:
             RoomObject(id="chair", name="Armchair", category="chair", x=10, y=120, w=70, d=70, h=90),
         ],
     ).sanitize()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(tmp_path, monkeypatch):
+    """Every test gets its own DATA_DIR so nothing touches ./data."""
+    from roomfit import config
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    config.get_settings.cache_clear()
+    yield
+    config.get_settings.cache_clear()
