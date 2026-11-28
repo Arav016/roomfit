@@ -1,0 +1,29 @@
+[project]
+name = "roomfit"
+version = "0.1.0"
+description = "A personal shopping agent that scans your room from a phone video and finds furniture deals that actually fit."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.14",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7",
+    "pillow>=10.0",
+    "opencv-python-headless>=4.9",
+    "numpy>=1.26",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["roomfit*"]
+
+[tool.setuptools.package-data]
+roomfit = ["web/static/*", "products/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
