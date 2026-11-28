@@ -1,0 +1,377 @@
+"""The personal shopping agent: a Claude tool-use loop over the room and the deal search.
+
+Claude decides what to search for and how to explain results. Code decides
+what is true: every product's fit verdict comes from fit.py, and every budget
+label from products.check_budget. The agent cannot call something "within
+budget" or "fits" unless the tools said so.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import store
+from .config import get_settings
+from .fit import FitChecker, ItemSpec, apply_result
+from .llm import create_message, ensure_not_refused, text_of
+from .products import ProductSearchError, check_budget, search_products
+from .products.base import Product
+from .render import render_layout
+from .room import Opening, Room, RoomObject
+
+log = logging.getLogger(__name__)
+
+MAX_TURNS = 10
+HISTORY_TURNS = 12
+
+SYSTEM = """You are RoomFit, a personal shopping agent. You know the owner's room from a scan of a phone video, and you find furniture deals that actually fit in it. The owner reaches you by text message or web chat.
+
+How you work:
+- For "find me a <thing> under <budget>" requests, call find_furniture. It searches live deals, then checks every product against the room model with a geometric fit engine. Its verdicts and budget labels are the ground truth: never contradict them or round them in your favour.
+- If the owner gives exact dimensions or a specific product, use check_item_fit.
+- If the owner corrects the room ("the room is actually 3.2 m wide", "the desk is gone", "the wardrobe is built in"), apply it with update_room before searching again.
+- When you recommend an option that needs furniture moved, ALWAYS call show_layout for it, so the owner sees what you mean. Also show the layout for the top option that fits as-is.
+
+How you answer (this matters most):
+- Lead with the answer. Group the options in this order, and skip empty groups:
+  1. Fits and within budget
+  2. Fits if you rearrange: say exactly what moves where, in plain words
+  3. Fits, but OVER budget: say clearly how much over, e.g. "$24 (12%) over your $200 budget"
+- If nothing fits, say so plainly: "I checked N <things> on sale right now and none of them fit your room", then why (too deep for the free wall, too tall, and so on), and what size would fit. Never soften this into a maybe.
+- Mention products whose dimensions weren't listed only as a short "couldn't verify" note. Never present them as fitting.
+- If the fit tool warns that a fit is tight or the item may not fit through the door, pass that on.
+- For each option give: name, price (and the original price if on sale), retailer, link, and one line on where it goes.
+- Keep it short and skimmable for a phone: plain text, short lines, "-" bullets, no tables, no markdown headings. At most 5 options unless asked for more.
+- If there's no room scan yet, tell the owner to send a video walking slowly around the room (corners, doors and windows, about 30-60 seconds), and offer to search anyway without checking fit.
+- Be honest about uncertainty: the room model comes from a video, so it is accurate to about the stated +/- cm."""
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "get_room",
+        "description": "Get the owner's current room model: size, doors, windows and furniture with positions (cm).",
+        "strict": True,
+        "input_schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
+    },
+    {
+        "name": "find_furniture",
+        "description": "Search current deals for a type of furniture and check every result against the room. "
+                       "Returns each product with its budget label and fit verdict (fits / fits_with_rearrangement "
+                       "/ does_not_fit) and a layout_id for those that fit.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["category", "description", "budget", "currency"],
+            "properties": {
+                "category": {"type": "string", "description": "e.g. desk, sofa, bookshelf, dresser, bed, wardrobe"},
+                "description": {"type": "string", "description": "the owner's wording plus any style or size wishes"},
+                "budget": {"type": ["number", "null"], "description": "maximum price, or null if none given"},
+                "currency": {"type": "string", "description": "ISO code, default USD"},
+            },
+        },
+    },
+    {
+        "name": "check_item_fit",
+        "description": "Check whether an item with known dimensions fits in the room.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["name", "category", "width_cm", "depth_cm", "height_cm"],
+            "properties": {
+                "name": {"type": "string"},
+                "category": {"type": "string"},
+                "width_cm": {"type": "number", "description": "side to side as you face its front"},
+                "depth_cm": {"type": "number", "description": "front to back"},
+                "height_cm": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "update_room",
+        "description": "Apply corrections from the owner to the room model.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["changes"],
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["action", "target", "values"],
+                        "properties": {
+                            "action": {"type": "string",
+                                       "enum": ["set_room_size", "rescale", "edit_object", "remove_object",
+                                                "add_object", "set_movable"]},
+                            "target": {"type": "string",
+                                       "description": "object id or name; empty for room-level actions"},
+                            "values": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "required": ["width", "depth", "height", "x", "y", "factor", "movable", "name",
+                                             "category"],
+                                "properties": {
+                                    "width": {"type": ["number", "null"], "description": "cm; x-extent for objects"},
+                                    "depth": {"type": ["number", "null"], "description": "cm; y-extent for objects"},
+                                    "height": {"type": ["number", "null"]},
+                                    "x": {"type": ["number", "null"]},
+                                    "y": {"type": ["number", "null"]},
+                                    "factor": {"type": ["number", "null"], "description": "for rescale"},
+                                    "movable": {"type": ["boolean", "null"]},
+                                    "name": {"type": ["string", "null"]},
+                                    "category": {"type": ["string", "null"]},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+    {
+        "name": "show_layout",
+        "description": "Attach a layout picture (from find_furniture or check_item_fit) to your reply.",
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["layout_id"],
+            "properties": {"layout_id": {"type": "string"}},
+        },
+    },
+]
+
+
+@dataclass
+class AgentReply:
+    text: str
+    layouts: list[str] = field(default_factory=list)
+    room_id: str | None = None
+
+
+class Session:
+    """One reply's worth of state: the chat, the room, and what to attach."""
+
+    def __init__(self, chat_key: str) -> None:
+        self.chat = store.load_chat(chat_key)
+        self.room: Room | None = store.load_room(self.chat["room_id"]) if self.chat.get("room_id") else None
+        self.layouts: list[str] = []
+        self.produced_rearrangements: list[str] = []
+        self.produced_fits: list[str] = []
+        self.settings = get_settings()
+
+    # -- tools ----------------------------------------------------------------
+
+    def get_room(self, _: dict) -> dict:
+        if self.room is None:
+            return {"error": "No room scanned yet. Ask the owner to send a video of the room."}
+        return self.room.summary()
+
+    def _fit_and_render(self, checker: FitChecker, spec: ItemSpec, title: str, price_note: str) -> dict:
+        res = checker.check(spec)
+        out = res.to_dict(self.room)
+        if res.status != "does_not_fit":
+            png = render_layout(self.room, res, title[:40], price_note)
+            after = apply_result(self.room, res, title)
+            layout_id = store.save_layout(png, {"room_id": self.room.id, "title": title, "price_note": price_note,
+                                               "fit": out, "room_after": after.model_dump()})
+            out["layout_id"] = layout_id
+            (self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits) \
+                .append(layout_id)
+        return out
+
+    def find_furniture(self, args: dict) -> dict:
+        budget = args.get("budget")
+        currency = (args.get("currency") or "USD").upper()
+        try:
+            found = search_products(args["category"], args["description"], budget, currency)
+        except ProductSearchError as exc:
+            return {"error": str(exc)}
+        tol = self.settings.over_budget_tolerance
+        checker = FitChecker(self.room, walkway=self.settings.walkway_cm) if self.room else None
+        rows: list[dict] = []
+        way_over = 0
+        for p in found.products:
+            b = check_budget(p.price, budget, tol)
+            if b.status == "over_budget":
+                way_over += 1
+                continue
+            row = _product_row(p, b.text(currency))
+            row["budget_status"] = b.status
+            if checker is None:
+                row["fit"] = {"status": "unknown", "summary": "No room scan yet, so fit wasn't checked."}
+            else:
+                spec = ItemSpec(p.title, p.width_cm, p.depth_cm, p.height_cm, args["category"])
+                note = f"${p.price:,.0f}" if currency == "USD" else f"{currency} {p.price:,.0f}"
+                if b.status != "within_budget" and b.status != "no_budget":
+                    note += f" - {b.text(currency)}"
+                row["fit"] = self._fit_and_render(checker, spec, p.title, note)
+            rows.append(row)
+
+        order = {"fits": 0, "fits_with_rearrangement": 1, "unknown": 2, "does_not_fit": 3}
+        border = {"within_budget": 0, "no_budget": 0, "slightly_over_budget": 1}
+        rows.sort(key=lambda r: (order[r["fit"]["status"]], border.get(r["budget_status"], 2), r["price"]))
+        result = {
+            "source": found.source,
+            "search_notes": found.notes,
+            "checked": len(rows),
+            "excluded_far_over_budget": way_over,
+            "results": rows,
+            "dimensions_not_listed": [{"title": p.title, "price": p.price, "url": p.url}
+                                      for p in found.without_dims][:5],
+            "fit_counts": {k: sum(1 for r in rows if r["fit"]["status"] == k)
+                           for k in ("fits", "fits_with_rearrangement", "does_not_fit")},
+        }
+        if self.room:
+            result["room_uncertainty_cm"] = self.room.uncertainty_cm
+        self.chat["last_results"] = {"category": args["category"], "results": rows}
+        return result
+
+    def check_item_fit(self, args: dict) -> dict:
+        if self.room is None:
+            return {"error": "No room scanned yet."}
+        checker = FitChecker(self.room, walkway=self.settings.walkway_cm)
+        spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"])
+        return self._fit_and_render(checker, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
+                                                                 f"{args['height_cm']:.0f} cm")
+
+    def update_room(self, args: dict) -> dict:
+        if self.room is None:
+            return {"error": "No room scanned yet."}
+        applied, problems = [], []
+        room = self.room.model_copy(deep=True)
+        for ch in args.get("changes", []):
+            v = {k: val for k, val in (ch.get("values") or {}).items() if val is not None}
+            action, target = ch["action"], ch.get("target", "")
+            try:
+                if action == "set_room_size":
+                    room.width = v.get("width", room.width)
+                    room.depth = v.get("depth", room.depth)
+                    room.height = v.get("height", room.height)
+                elif action == "rescale":
+                    f = float(v["factor"])
+                    room.width *= f
+                    room.depth *= f
+                    for o in room.objects:
+                        o.x, o.y, o.w, o.d = o.x * f, o.y * f, o.w * f, o.d * f
+                    for op in room.openings:
+                        op.offset, op.width = op.offset * f, op.width * f
+                elif action == "add_object":
+                    room.objects.append(RoomObject(
+                        name=v.get("name") or target or "Item", category=v.get("category", "other"),
+                        x=v.get("x", 0), y=v.get("y", 0), w=v["width"], d=v["depth"], h=v.get("height", 75),
+                        movable=v.get("movable", True)))
+                else:
+                    obj = room.find(target)
+                    if obj is None:
+                        problems.append(f"no object called '{target}'")
+                        continue
+                    if action == "remove_object":
+                        room.objects.remove(obj)
+                    elif action == "set_movable":
+                        obj.movable = bool(v.get("movable", True))
+                    elif action == "edit_object":
+                        obj.w, obj.d, obj.h = v.get("width", obj.w), v.get("depth", obj.d), v.get("height", obj.h)
+                        obj.x, obj.y = v.get("x", obj.x), v.get("y", obj.y)
+                        obj.name = v.get("name", obj.name)
+                        if "category" in v:
+                            obj.category = v["category"]
+                        if "movable" in v:
+                            obj.movable = v["movable"]
+                applied.append(f"{action} {target}".strip())
+            except (KeyError, ValueError, TypeError) as exc:
+                problems.append(f"{action} {target}: {exc}")
+        self.room = room.sanitize()
+        store.save_room(self.room)
+        return {"applied": applied, "problems": problems, "room": self.room.summary()}
+
+    def show_layout(self, args: dict) -> dict:
+        lid = args["layout_id"]
+        if store.load_layout_meta(lid) is None:
+            return {"error": f"unknown layout_id {lid}"}
+        if lid not in self.layouts:
+            self.layouts.append(lid)
+        return {"ok": True, "attached": lid}
+
+    def dispatch(self, name: str, args: dict) -> dict:
+        fn = getattr(self, name, None)
+        if name not in {t["name"] for t in TOOLS} or fn is None:
+            return {"error": f"unknown tool {name}"}
+        return fn(args)
+
+
+def _product_row(p: Product, budget_text: str) -> dict:
+    return {
+        "product_id": p.id, "title": p.title, "retailer": p.retailer, "url": p.url,
+        "price": p.price, "currency": p.currency, "original_price": p.original_price,
+        "discount_pct": p.discount_pct(), "deal_note": p.deal_note, "dimensions": p.dims_text(),
+        "budget": budget_text, "source": p.source,
+    }
+
+
+def _context_line(room: Room | None) -> str:
+    if room is None:
+        return "[No room scanned yet for this owner.]"
+    return (f"[Active room: {room.name}, {room.width:.0f} x {room.depth:.0f} cm, "
+            f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.]")
+
+
+def run_agent(chat_key: str, user_text: str) -> AgentReply:
+    sess = Session(chat_key)
+    history = sess.chat.get("history", [])[-HISTORY_TURNS * 2:]
+    messages: list[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
+    messages.append({"role": "user", "content": f"{_context_line(sess.room)}\n\n{user_text}"})
+
+    final_text = ""
+    for _ in range(MAX_TURNS):
+        msg = create_message(
+            max_tokens=16000,
+            system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+            tools=TOOLS,
+            tool_choice={"type": "auto"},
+            messages=messages,
+            output_config={"effort": "medium"},
+        )
+        ensure_not_refused(msg)
+        if msg.stop_reason == "pause_turn":
+            messages.append({"role": "assistant", "content": msg.content})
+            continue
+        calls = [b for b in msg.content if getattr(b, "type", None) == "tool_use"]
+        if not calls:
+            final_text = text_of(msg).strip()
+            break
+        messages.append({"role": "assistant", "content": msg.content})
+        results = []
+        for call in calls:
+            try:
+                out = sess.dispatch(call.name, dict(call.input))
+                results.append({"type": "tool_result", "tool_use_id": call.id,
+                                "content": json.dumps(out, ensure_ascii=False)})
+            except Exception as exc:  # report tool failures to the model instead of crashing the chat
+                log.exception("tool %s failed", call.name)
+                results.append({"type": "tool_result", "tool_use_id": call.id, "is_error": True,
+                                "content": f"{type(exc).__name__}: {exc}"})
+        messages.append({"role": "user", "content": results})
+    else:
+        final_text = "Sorry, that took too many steps. Could you ask in a simpler way?"
+
+    # Safety net: if the model attached no pictures, attach the best option of each
+    # kind, so a "move your bed" suggestion never arrives without its layout.
+    if not sess.layouts:
+        sess.layouts += sess.produced_fits[:1] + sess.produced_rearrangements[:1]
+
+    sess.chat.setdefault("history", []).extend([
+        {"role": "user", "content": user_text},
+        {"role": "assistant", "content": final_text or "(no reply)"},
+    ])
+    if sess.room:
+        sess.chat["room_id"] = sess.room.id
+    store.save_chat(sess.chat)
+    return AgentReply(text=final_text, layouts=sess.layouts[:4], room_id=sess.chat.get("room_id"))
