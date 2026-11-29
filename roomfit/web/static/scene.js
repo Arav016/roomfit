@@ -196,6 +196,33 @@ const BUILDERS = {
     g.add(at(cyl(Math.min(a, d) / 2, Math.min(a, d) / 2.3, h, p.fabric, 20), 0, h / 2, 0));
     return g;
   },
+  tv(a, d, h, p, obj) {
+    // A flat panel. Standing on furniture it gets feet; mounted, it sits flat to the wall.
+    const g = new THREE.Group();
+    const standing = Boolean(obj.support);
+    const ph = standing ? h - 8 : h * .93;
+    const y0 = standing ? 8 : 0;
+    const zBack = standing ? 0 : -d / 2 + 2.2;
+    const bezel = p === PALETTES.new ? C.tape : 0x26272a;
+    g.add(at(rbox(a, ph, 3.4, bezel, 1), 0, y0 + ph / 2, zBack));
+    g.add(at(box(a - 3, ph - 3, .5, 0x111820), 0, y0 + ph / 2, zBack + 1.8));
+    if (standing) {
+      for (const sx of [-1, 1]) g.add(at(box(4, 8, Math.max(d * .8, 12), 0x26272a), sx * a * .36, 4, 0));
+    }
+    return g;
+  },
+  mirror(a, d, h, p) {
+    const g = new THREE.Group();
+    g.add(at(rbox(a, h, 2.5, p.wood, 1), 0, h / 2, -d / 2 + 1.3));
+    g.add(at(box(a - 6, h - 6, .5, 0xc9d6de), 0, h / 2, -d / 2 + 2.8));
+    return g;
+  },
+  frame(a, d, h, p) {
+    const g = new THREE.Group();
+    g.add(at(rbox(a, h, 2.5, p.metal, .8), 0, h / 2, -d / 2 + 1.3));
+    g.add(at(box(a - 8, h - 8, .5, p.soft), 0, h / 2, -d / 2 + 2.8));
+    return g;
+  },
   generic(a, d, h, p) {
     const g = new THREE.Group();
     g.add(at(rbox(a, h, d, p.fabric, 3), 0, h / 2, 0));
@@ -210,6 +237,8 @@ const CATEGORY = {
   media_console: "drawers", sideboard: "drawers", wardrobe: "wardrobe", closet: "wardrobe", armoire: "wardrobe",
   bookshelf: "bookshelf", shelf: "bookshelf", bookcase: "bookshelf", radiator: "radiator", plant: "plant",
   lamp: "lamp", floor_lamp: "lamp", basket: "basket", bin: "basket", laundry_basket: "basket", hamper: "basket",
+  tv: "tv", television: "tv", mirror: "mirror", wall_art: "frame", painting: "frame", clock: "frame",
+  wall_shelf: "frame", floating_shelf: "frame",
 };
 
 function buildPiece(obj, palette) {
@@ -221,7 +250,7 @@ function buildPiece(obj, palette) {
   if (kind === "nightstand") g = BUILDERS.drawers(a, d, obj.h, palette, 2);
   else if (kind === "drawers") g = BUILDERS.drawers(a, d, obj.h, palette);
   else if (kind === "bookshelf") g = BUILDERS.bookshelf(a, d, obj.h, palette, obj.name);
-  else g = BUILDERS[kind](a, d, obj.h, palette);
+  else g = BUILDERS[kind](a, d, obj.h, palette, obj);
   g.rotation.y = { south: 0, north: Math.PI, east: Math.PI / 2, west: -Math.PI / 2 }[obj.facing] ?? 0;
   const outer = new THREE.Group();
   outer.add(g);
@@ -421,6 +450,9 @@ export class Maquette {
     this.autoSpin = spin;
     this.controls.autoRotate = false;
 
+    this.tallWall = null;
+    this.shell = new THREE.Group();
+    this.room.add(this.shell);
     this._buildShell(room);
     this._buildDims(room);
     room.objects.forEach((o, i) => {
@@ -445,14 +477,14 @@ export class Maquette {
     // Foam-board base slab and the birch floor
     const slab = box(W + 2 * T + 30, 6, D + 2 * T + 30, C.foam);
     slab.position.set(0, -3, 0);
-    this.room.add(slab);
+    this.shell.add(slab);
     const ft = floorTexture();
     ft.repeat.set(W / 200, D / 200);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshStandardMaterial({ map: ft, roughness: .8 }));
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = .2;
     floor.receiveShadow = true;
-    this.room.add(floor);
+    this.shell.add(floor);
 
     // Walls, cut down to model height, with real gaps for doors and windows
     const walls = {
@@ -462,6 +494,7 @@ export class Maquette {
       east: { len: D, at: (u0, u1, z0, z1) => this._wallBox(W, W + T, u0, u1, z0, z1, "y") },
     };
     for (const [name, wall] of Object.entries(walls)) {
+      const H = this.tallWall?.name === name ? this.tallWall.h : this.wallH;
       const ops = (room.openings || []).filter((o) => o.wall === name).sort((a, b) => a.offset - b.offset);
       const ext = name === "south" || name === "north" ? T : 0;  // these two walls cover the corners
       let u = -ext;
@@ -484,10 +517,21 @@ export class Maquette {
     }
   }
 
+  _setTallWall(name, h) {
+    // Only the wall holding a mounted piece grows; the others stay cut down so you can see in.
+    const next = name ? { name, h } : null;
+    if (JSON.stringify(next) === JSON.stringify(this.tallWall || null)) return;
+    this.tallWall = next;
+    this.room.remove(this.shell);
+    this.shell = new THREE.Group();
+    this.room.add(this.shell);
+    this._buildShell(this.data);
+  }
+
   _wallBox(x0, x1, y0, y1, z0, z1) {
     const m = box(x1 - x0, z1 - z0, y1 - y0, C.foam);
     m.position.copy(this.P((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2));
-    this.room.add(m);
+    this.shell.add(m);
     return m;
   }
 
@@ -505,7 +549,7 @@ export class Maquette {
     pts.push(this.P(hinge[0], hinge[1], .8));
     pts.push(this.P(hinge[0] + inward[0] * r, hinge[1] + inward[1] * r, .8));
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: C.door }));
-    this.room.add(line);
+    this.shell.add(line);
   }
 
   _buildDims(room) {
@@ -534,7 +578,7 @@ export class Maquette {
 
   _addPiece(o, palette, cls = "") {
     const g = buildPiece(o, palette);
-    g.position.copy(this.P(o.x + o.w / 2, o.y + o.d / 2, 0));
+    g.position.copy(this.P(o.x + o.w / 2, o.y + o.d / 2, o.z || 0));
     g.traverse((c) => { c.userData.objId = o.id; });
     this.room.add(g);
     const el = document.createElement("div");
@@ -625,10 +669,25 @@ export class Maquette {
       const g = p.group, y0 = g.position.y;
       g.visible = false;
       this.tween(800, (t) => { g.visible = true; g.position.y = y0 + 320 * (1 - t); }, { delay: delay + 250, ease: ease.outBack });
-      this._tapeOutline(n, C.tape, false, delay + 150);
+      const mounted = (n.z || 0) > 0 && !n.support;
+      if (mounted) {
+        const wallOf = { south: "north", north: "south", east: "west", west: "east" }[n.facing];
+        this._setTallWall(wallOf, Math.min(this.data.height, Math.max(this.wallH, n.z + n.h + 25)));
+        this._wallTape(p, n, delay + 150);
+      } else if (!n.support) {
+        this._tapeOutline(n, C.tape, false, delay + 150);
+      }
       this.proposalNodes.push({ added: p });
-      // Lean the camera gently towards the new piece without losing the room.
-      if (this.view === "model") {
+      if (this.view === "model" && n.facing) {
+        // Look at the new piece from its front, so the wall it stands against never hides it.
+        const f = { south: [0, 1], north: [0, -1], east: [1, 0], west: [-1, 0] }[n.facing] || [0, 1];
+        const c = this.P(n.x + n.w / 2, n.y + n.d / 2, (n.z || 0) * .6);
+        const span = Math.max(this.W, this.D);
+        const dir = new THREE.Vector3(f[0] * 1.2 + f[1] * .35, .95, f[1] * 1.2 - f[0] * .35).normalize();
+        const target = new THREE.Vector3(c.x * .35, c.y, c.z * .35);
+        this.flyTo(dir.multiplyScalar(this._fitDistance(span * 1.5, span * 1.25)).add(target), target, 1100);
+      } else if (this.view === "model") {
+        // Lean the camera gently towards the new piece without losing the room.
         const c = this.P(n.x + n.w / 2, n.y + n.d / 2, 0);
         const span = Math.max(this.W, this.D);
         const dir = new THREE.Vector3(.42, 1.0, 1.25).normalize();
@@ -653,6 +712,7 @@ export class Maquette {
       if (node.mesh) this.room.remove(node.mesh);
     }
     this.proposalNodes = [];
+    if (this.shell && this.tallWall) this._setTallWall(null);
     if (!silent && this.view === "model" && this.W) this.setView("model");
   }
 
@@ -681,6 +741,26 @@ export class Maquette {
         this.room.add(m);
         this.proposalNodes.push({ mesh: m });
       }
+    });
+  }
+
+  _wallTape(piece, o, delay = 0) {
+    // Painter's tape on the wall around where the panel will hang, the way you'd mark it at home.
+    const inner = piece.group.children[0];
+    const sideways = o.facing === "east" || o.facing === "west";
+    const a = sideways ? o.d : o.w, d = sideways ? o.w : o.d;
+    const ph = o.h * .93, w = 4, pad = 6, zWall = -d / 2 + .4;
+    const material = mat(C.tape, { roughness: .6 });
+    const strips = [
+      [0, -pad - w / 2, a + 2 * (pad + w), w], [0, ph + pad + w / 2, a + 2 * (pad + w), w],
+      [-a / 2 - pad - w / 2, ph / 2, w, ph + 2 * pad], [a / 2 + pad + w / 2, ph / 2, w, ph + 2 * pad],
+    ];
+    strips.forEach(([x, y, sw, sh], i) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, .6), material);
+      m.position.set(x, y, zWall);
+      m.scale.set(.001, .001, 1);
+      this.tween(260, (t) => m.scale.set(Math.max(t, .001), Math.max(t, .001), 1), { delay: delay + i * 120, ease: ease.out });
+      inner.add(m);
     });
   }
 
@@ -719,7 +799,8 @@ export class Maquette {
     const b = document.createElement("b");
     b.textContent = o.name;
     const s = document.createElement("span");
-    s.textContent = `${Math.round(o.w)} x ${Math.round(o.d)} x ${Math.round(o.h)} cm${o.movable === false ? ", built in" : ""}`;
+    const up = o.z > 0 ? `, ${Math.round(o.z)} cm off the floor` : "";
+    s.textContent = `${Math.round(o.w)} x ${Math.round(o.d)} x ${Math.round(o.h)} cm${up}${o.movable === false ? ", built in" : ""}`;
     this.tip.append(b, s);
     this.tip.style.left = `${e.clientX}px`;
     this.tip.style.top = `${e.clientY}px`;
