@@ -54,8 +54,11 @@ def test_agent_searches_checks_fit_and_attaches_layout(monkeypatch, bedroom):
             assert "OVER" in r["budget"]
     assert reply.text == "Here are desks that fit."
     assert len(reply.layouts) == 1 and store.layout_png_path(reply.layouts[0]).exists()
-    hist = store.load_chat("web-1")["history"]
+    # The turn is kept with the room it was about, price tags included.
+    hist = store.load_room_chat("web-1", bedroom.id)["history"]
     assert hist[-2]["content"] == "find me a desk under $200"
+    assert hist[-1]["cards"] and hist[-1]["cards"][0]["fit"]["status"]
+    assert store.load_chat("web-1")["room_id"] == bedroom.id
 
 
 def test_agent_without_room_still_answers(monkeypatch):

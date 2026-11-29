@@ -199,7 +199,9 @@ $("menuScan").addEventListener("click", () => { closeRoomMenu(false); openScan()
 
 async function showRoom(id, { intro = false, activate = true } = {}) {
   const room = await api(`/api/rooms/${id}`);
+  const switched = state.room?.id !== room.id;
   state.room = room;
+  if (switched) await loadThread(room.id);  // each room has its own conversation
   $("hero").hidden = true;
   $("scrim").hidden = true;
   updateInsets();
@@ -216,7 +218,7 @@ async function showRoom(id, { intro = false, activate = true } = {}) {
     (room.id === "sample"
       ? "Shared sample room. Ask me to change it and you'll get your own private copy."
       : `Measured to about ${Math.round(room.uncertainty_cm)} cm. Only you can see this room.`);
-  $("ticketFix").hidden = room.id === "sample";
+  $("ticketFix").hidden = $("ticketDelete").hidden = room.id === "sample";
   endEdit();
   if (activate) await api(`/api/rooms/${id}/activate`, { method: "POST" });
 }
@@ -258,6 +260,28 @@ $("editSave").addEventListener("click", async () => {
   } finally {
     btn.disabled = false;
   }
+});
+
+// ---- deleting a room you scanned
+$("ticketDelete").addEventListener("click", () => {
+  if (!state.room || state.room.id === "sample") return;
+  const d = $("deleteDialog");
+  $("deleteName").textContent = state.room.name;
+  d.showModal();
+  d.addEventListener("close", async () => {
+    if (d.returnValue !== "ok") return;
+    const id = state.room.id;
+    try {
+      await api(`/api/rooms/${id}`, { method: "DELETE" });
+    } catch (err) {
+      $("thread").append(el("div", "msg-error", `Couldn't delete that room: ${err.message}`));
+      return;
+    }
+    closeProposal(true);
+    state.room = null;
+    await loadRooms();
+    if (!state.room) loadThread(null);
+  }, { once: true });
 });
 
 async function showHero() {
@@ -440,10 +464,26 @@ function renderCards(cards) {
   return wrap;
 }
 
-function addTurn(role, text) {
+// Show one room's conversation, price tags included.
+async function loadThread(roomId) {
+  let history = [];
+  if (roomId) {
+    try { history = (await api(`/api/chat?room_id=${encodeURIComponent(roomId)}`)).history; } catch { /* keep going */ }
+  }
+  const thread = $("thread");
+  [...thread.children].forEach((n) => { if (n.id !== "intro") n.remove(); });
+  for (const m of history.slice(-16)) {
+    addTurn(m.role === "user" ? "user" : "agent", m.content, { scroll: false });
+    if (m.cards?.length) thread.append(renderCards(m.cards));
+  }
+  $("intro").hidden = history.length > 0;
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function addTurn(role, text, { scroll = true } = {}) {
   const node = el("div", role === "user" ? "msg-you" : "msg-agent", text);
   $("thread").append(node);
-  node.scrollIntoView({ block: "end" });
+  if (scroll) node.scrollIntoView({ block: "end" });
   return node;
 }
 
@@ -463,7 +503,7 @@ async function ask(text) {
   const t0 = performance.now();
   const timer = setInterval(() => { clock.textContent = `${Math.round((performance.now() - t0) / 1000)} s`; }, 1000);
   try {
-    const r = await api("/api/chat", { method: "POST", json: { message: text } });
+    const r = await api("/api/chat", { method: "POST", json: { message: text, room_id: state.room?.id || null } });
     working.remove();
     if (r.paused) {
       $("thread").append(pausedNote(r.text, r.tier));
@@ -601,8 +641,6 @@ $("scanForm").addEventListener("submit", async (e) => {
         await new Promise((r) => setTimeout(r, 900));
         dialog.close();
         await loadRooms(j.room_id, { intro: true });
-        $("intro").hidden = true;
-        addTurn("agent", `${j.message} Hover any piece to check its size. If something's off, tell me, for example "the room is 3.2 m wide" or "the wardrobe is built in". What are you shopping for?`);
         if (j.warning) $("thread").append(el("div", "msg-error", j.warning));
         return;
       }
@@ -627,8 +665,6 @@ $("scanForm").addEventListener("submit", async (e) => {
   }
   try {
     const chat = await api("/api/chat");
-    for (const m of chat.history.slice(-8)) addTurn(m.role === "user" ? "user" : "agent", m.content);
-    if (chat.history.length) $("intro").hidden = true;
     await loadRooms(chat.room_id, { intro: true });
   } catch (err) {
     $("thread").append(el("div", "msg-error", `Couldn't load RoomFit: ${err.message}`));

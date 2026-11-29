@@ -74,13 +74,16 @@
     <div class="ticket-actions" id="ticketActions">
       <button class="btn btn-quiet btn-small" id="ticketFix" hidden>Fix layout</button>
       <button class="btn btn-quiet btn-small" id="ticketScan">Scan another room</button>
+      <button class="btn-link btn-danger-link" id="ticketDelete" type="button" hidden>Delete this room</button>
     </div>
     <div class="edit-tools" id="editTools" hidden>
       <p class="edit-help" id="editHelp">Drag pieces to where they really are. Click one to rotate or remove it.</p>
-      <div class="edit-row">
-        <button class="btn btn-quiet btn-small" id="editFlip" title="Swap the left and right sides of the room">Flip left-right</button>
+      <div class="edit-group" role="group" aria-label="Selected piece">
         <button class="btn btn-quiet btn-small" id="editRotate" disabled>Rotate</button>
         <button class="btn btn-quiet btn-small" id="editRemove" disabled>Remove</button>
+      </div>
+      <div class="edit-group" role="group" aria-label="Whole room">
+        <button class="btn btn-quiet btn-small" id="editFlip" title="Swap the left and right sides of the room">Flip left and right</button>
       </div>
       <div class="edit-row">
         <button class="btn btn-quiet btn-small" id="editCancel">Cancel</button>
@@ -169,6 +172,17 @@
         </ol>
         <p class="scan-msg" id="scanMsg" aria-live="polite"></p>
         <div class="filmstrip" id="filmstrip"></div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="gate" id="deleteDialog" aria-labelledby="deleteTitle">
+    <form method="dialog">
+      <h2 id="deleteTitle">Delete <span id="deleteName">this room</span>?</h2>
+      <p>This deletes the room, its chat, its layouts and the video you scanned it from. You can't undo it.</p>
+      <div class="gate-actions">
+        <button class="btn btn-quiet" value="cancel" autofocus>Keep room</button>
+        <button class="btn btn-danger" value="ok">Delete room</button>
       </div>
     </form>
   </dialog>

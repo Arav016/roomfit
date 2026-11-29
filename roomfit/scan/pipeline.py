@@ -22,6 +22,10 @@ def _status(job_id: str, **fields) -> None:
     store.save_job(job_id, job)
 
 
+NEXT_STEP = ("Hover any piece to check its size. If something's in the wrong place, use Fix layout, or tell me, "
+             "for example \"the room is 3.2 m wide\" or \"the wardrobe is built in\". What are you shopping for?")
+
+
 def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = None,
              chat_key: str | None = None, owner: str | None = None, layout: str = "") -> str | None:
     """Extract frames, reconstruct, save. Returns the new room id, or None on failure."""
@@ -45,13 +49,17 @@ def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = 
                 room.notes = f"{warning} {room.notes}".strip()
             room.owner = owner  # private to whoever uploaded the video
             store.save_room(room)
+            done = (f"Done: {room.name}, about {room.width:.0f} x {room.depth:.0f} cm with "
+                    f"{len(room.objects)} pieces of furniture.")
             if chat_key:
-                chat = store.load_chat(chat_key)
-                chat["room_id"] = room.id
+                home = store.load_chat(chat_key)
+                home["room_id"] = room.id
+                store.save_chat(home)
+                # The new room's own conversation starts with what the scan found.
+                chat = store.load_room_chat(chat_key, room.id)
+                chat["history"] = [{"role": "assistant", "content": f"{done} {NEXT_STEP}"}]
                 store.save_chat(chat)
-            _status(job_id, state="done", room_id=room.id, warning=warning,
-                    message=f"Done: {room.name}, about {room.width:.0f} x {room.depth:.0f} cm with "
-                            f"{len(room.objects)} pieces of furniture.")
+            _status(job_id, state="done", room_id=room.id, warning=warning, message=done)
             return room.id
         except BudgetExceeded as exc:
             _status(job_id, state="error", paused=True, message=str(exc))

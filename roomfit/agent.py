@@ -42,6 +42,11 @@ How you work:
 - If the owner corrects the room ("the room is actually 3.2 m wide", "the desk is gone", "the wardrobe is built in"), apply it with update_room before searching again.
 - When you recommend an option that needs furniture moved, ALWAYS call show_layout for it, so the owner sees what you mean. Also show the layout for the top option that fits as-is.
 
+Where things go (think about how the thing is used before you search):
+- Pick the category by how the thing is used, because the fit engine places by category. Use "rug" for rugs and runners, and "mat" for every kind of mat; both lie flat, furniture can stand on them, and you walk over them. Use "vase", "table_lamp", "plant", "candle", "decor", "picture_frame", "speaker" or "monitor" for small things; they go on a table, dresser, nightstand or shelf, never the floor. A floor lamp, or a floor vase or plant 60 cm or taller, stands on the floor by a wall. TVs, mirrors and art go on walls.
+- In description, say what it's for, because that decides where it goes: "doormat", "chair mat for the desk chair", "anti-fatigue mat for standing at the desk", "yoga mat", "area rug for the floor between the beds".
+- Before you recommend a spot, ask yourself whether a person would really put it there. If the spot looks odd for how the thing is used, say so plainly and give the sensible alternative from its options. A spot "on the Desk" or "on the Dresser" assumes there's a clear patch there, so say that.
+
 How you answer (this matters most):
 - Lead with the answer. Group the options in this order, and skip empty groups:
   1. Fits and within budget
@@ -200,12 +205,16 @@ class AgentReply:
 class Session:
     """One reply's worth of state: the chat, the room, and what to attach."""
 
-    def __init__(self, chat_key: str, owner: str | None = None) -> None:
+    def __init__(self, chat_key: str, owner: str | None = None, room_id: str | None = None) -> None:
         self.owner = owner
-        self.chat = store.load_chat(chat_key)
-        room = store.load_room(self.chat["room_id"]) if self.chat.get("room_id") else None
+        self.chat_key = chat_key
+        # The owner's own record says which room is active; each room has its own conversation.
+        self.home = store.load_chat(chat_key)
+        room_id = room_id or self.home.get("room_id")
+        room = store.load_room(room_id) if room_id else None
         # Never work on a room this visitor isn't allowed to see.
         self.room: Room | None = room if store.owns(owner, room) or owner is None else None
+        self.chat = store.load_room_chat(chat_key, self.room.id if self.room else None)
         self.layouts: list[str] = []
         self.cards: list[dict] = []
         self.produced_rearrangements: list[str] = []
@@ -260,7 +269,6 @@ class Session:
         if len(rooms) != 1:
             return {"error": "Name one room to switch to."}
         self.room = rooms[0]
-        self.chat["room_id"] = self.room.id
         return {"ok": True, "active_room": self.room.name, "room": self.room.summary()}
 
     def _save_layout(self, res, out: dict, title: str, price_note: str, room: Room | None = None) -> str:
@@ -278,7 +286,8 @@ class Session:
         for room in rooms:
             checker = FitChecker(room, walkway=self.settings.walkway_cm)
             fit = self._fit_and_render(checker, ItemSpec(spec.name, spec.width, spec.depth, spec.height,
-                                                         spec.category), title, price_note, room=room)
+                                                         spec.category, purpose=spec.purpose),
+                                       title, price_note, room=room)
             fit["room_id"], fit["room_name"] = room.id, room.name
             results.append(fit)
         active = self.room.id if self.room else None
@@ -347,7 +356,8 @@ class Session:
             if not targets:
                 row["fit"] = {"status": "unknown", "summary": "No room scan yet, so fit wasn't checked."}
             else:
-                spec = ItemSpec(p.title, p.width_cm, p.depth_cm, p.height_cm, args["category"])
+                spec = ItemSpec(p.title, p.width_cm, p.depth_cm, p.height_cm, args["category"],
+                                purpose=args.get("description", ""))
                 note = f"${p.price:,.0f}" if currency == "USD" else f"{currency} {p.price:,.0f}"
                 if b.status != "within_budget" and b.status != "no_budget":
                     note += f" - {b.text(currency)}"
@@ -387,7 +397,8 @@ class Session:
         targets = self._resolve(args.get("room"))
         if isinstance(targets, dict):
             return targets
-        spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"])
+        spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"],
+                        purpose=args["name"])
         fit = self._fit_rooms(targets, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
                                                            f"{args['height_cm']:.0f} cm")
         self.cards.append({"product_id": f"custom-{len(self.cards)}", "title": args["name"], "retailer": "", "url": "",
@@ -449,7 +460,6 @@ class Session:
             except (KeyError, ValueError, TypeError) as exc:
                 problems.append(f"{action} {target}: {exc}")
         self.room = room.sanitize()
-        self.chat["room_id"] = self.room.id
         store.save_room(self.room)
         return {"applied": applied, "problems": problems, "room": self.room.summary()}
 
@@ -486,9 +496,12 @@ def _context_line(room: Room | None, rooms: list[Room] | None = None) -> str:
             f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.{extra}]")
 
 
-def run_agent(chat_key: str, user_text: str, owner: str | None = None) -> AgentReply:
-    sess = Session(chat_key, owner)
+def run_agent(chat_key: str, user_text: str, owner: str | None = None, room_id: str | None = None) -> AgentReply:
+    sess = Session(chat_key, owner, room_id)
+    started_in = sess.room.id if sess.room else None
     history = sess.chat.get("history", [])[-HISTORY_TURNS * 2:]
+    while history and history[0]["role"] != "user":
+        history = history[1:]  # e.g. the scan's "Done" note: the conversation must open with the owner
     messages: list[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
     messages.append({"role": "user", "content": f"{_context_line(sess.room, sess._my_rooms())}\n\n{user_text}"})
 
@@ -533,11 +546,22 @@ def run_agent(chat_key: str, user_text: str, owner: str | None = None) -> AgentR
     if not sess.layouts:
         sess.layouts += sess.produced_fits[:1] + sess.produced_rearrangements[:1]
 
-    sess.chat.setdefault("history", []).extend([
-        {"role": "user", "content": user_text},
-        {"role": "assistant", "content": final_text or "(no reply)"},
-    ])
-    if sess.room:
-        sess.chat["room_id"] = sess.room.id
+    turn = [{"role": "user", "content": user_text},
+            # The price tags ride along so the website can show them again when you come back to this room.
+            {"role": "assistant", "content": final_text or "(no reply)", "cards": sess.cards}]
+    ended_in = sess.room.id if sess.room else None
+    if ended_in != started_in:
+        # The agent switched rooms, or made a private copy of the sample: the turn belongs to the room it ended in.
+        store.save_chat(sess.chat)  # keeps the search cache
+        target = store.load_room_chat(chat_key, ended_in)
+        copied = sess.room is not None and started_in == SAMPLE_ID and not target.get("history")
+        if copied:
+            target["history"] = list(sess.chat.get("history", []))
+        target["search_cache"] = sess.chat.get("search_cache", {})
+        target["last_results"] = sess.chat.get("last_results")
+        sess.chat = target
+    sess.chat.setdefault("history", []).extend(turn)
     store.save_chat(sess.chat)
-    return AgentReply(text=final_text, layouts=sess.layouts[:4], room_id=sess.chat.get("room_id"), cards=sess.cards)
+    sess.home["room_id"] = ended_in
+    store.save_chat(sess.home)
+    return AgentReply(text=final_text, layouts=sess.layouts[:4], room_id=ended_in, cards=sess.cards)

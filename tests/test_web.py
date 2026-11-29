@@ -137,3 +137,23 @@ def test_editing_the_sample_makes_a_private_copy(monkeypatch):
     assert any(o["name"] == "Armchair" for o in b.get("/api/rooms/sample").json()["objects"])
     assert b.get(f"/api/rooms/{copy_id}").status_code == 404
     assert copy_id not in [x["id"] for x in b.get("/api/rooms").json()]
+
+
+def test_each_room_has_its_own_chat_and_can_be_deleted(monkeypatch, bedroom):
+    a, b = _client(monkeypatch), _client(monkeypatch)
+    owner = a.cookies["rf_owner"]
+    bedroom.owner = owner
+    store.save_room(bedroom)
+    _stub_check_fit(monkeypatch)
+    a.post("/api/chat", json={"message": "will a 150 cm sofa fit?", "room_id": bedroom.id})
+    hist = a.get(f"/api/chat?room_id={bedroom.id}").json()["history"]
+    assert hist[0]["content"] == "will a 150 cm sofa fit?" and hist[1]["cards"]
+    assert a.get("/api/chat?room_id=sample").json()["history"] == []  # another room, another chat
+    assert a.get("/api/chat").json()["room_id"] == bedroom.id
+
+    assert b.delete(f"/api/rooms/{bedroom.id}").status_code == 404  # not yours
+    assert a.delete("/api/rooms/sample").status_code == 403
+    assert a.delete(f"/api/rooms/{bedroom.id}").json()["ok"]
+    assert a.get(f"/api/rooms/{bedroom.id}").status_code == 404
+    assert store.load_room_chat(f"web-{owner}", bedroom.id)["history"] == []
+    assert a.get("/api/chat").json()["room_id"] is None

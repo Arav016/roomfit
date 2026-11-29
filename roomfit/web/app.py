@@ -185,6 +185,20 @@ def replace_room(room_id: str, body: dict, owner: str = Depends(owner_id)) -> di
     return r.public()
 
 
+@app.delete("/api/rooms/{room_id}")
+def delete_room(room_id: str, owner: str = Depends(owner_id)) -> dict:
+    """Delete one of your rooms, with its chat, its layouts and the video it was scanned from."""
+    if room_id == SAMPLE_ID:
+        raise HTTPException(403, "The sample room is shared and can't be deleted.")
+    _room_for(owner, room_id)
+    store.delete_room(room_id, owner)
+    home = store.load_chat(_chat_key(owner))
+    if home.get("room_id") == room_id:
+        home["room_id"] = None
+        store.save_chat(home)
+    return {"ok": True}
+
+
 @app.get("/api/rooms/{room_id}/plan.png")
 def room_plan(room_id: str, owner: str = Depends(owner_id)) -> Response:
     return Response(render_room(_room_for(owner, room_id)), media_type="image/png")
@@ -271,6 +285,7 @@ def job(job_id: str, owner: str = Depends(owner_id)) -> dict:
 
 class ChatIn(BaseModel):
     message: str
+    room_id: str | None = None  # the room on screen; each room has its own conversation
 
 
 def _layout_view(lid: str) -> dict:
@@ -279,13 +294,20 @@ def _layout_view(lid: str) -> dict:
             "status": (meta.get("fit") or {}).get("status")}
 
 
+def _my_room_id(owner: str, room_id: str | None) -> str | None:
+    """The room asked for if it's yours, else your active room, else none."""
+    if room_id and store.owns(owner, store.load_room(room_id)):
+        return room_id
+    active = store.load_chat(_chat_key(owner)).get("room_id")
+    return active if active and store.owns(owner, store.load_room(active)) else None
+
+
 @app.get("/api/chat")
-def chat_history(owner: str = Depends(owner_id)) -> dict:
-    chat = store.load_chat(_chat_key(owner))
-    room_id = chat.get("room_id")
-    if room_id and not store.owns(owner, store.load_room(room_id)):
-        room_id = None
-    return {"room_id": room_id, "history": chat.get("history", [])}
+def chat_history(room_id: str | None = None, owner: str = Depends(owner_id)) -> dict:
+    """The conversation about one room (your active room if none is named)."""
+    rid = _my_room_id(owner, room_id)
+    chat = store.load_room_chat(_chat_key(owner), rid) if rid else {"history": []}
+    return {"room_id": rid, "history": chat.get("history", [])}
 
 
 @app.post("/api/chat")
@@ -299,7 +321,8 @@ def chat(body: ChatIn, owner: str = Depends(owner_id), level: str = Depends(tier
         return {"text": blocked, "paused": True, "tier": level, "layouts": [], "room_id": None, "cards": []}
     try:
         with keep_awake("roomfit-chat"), budget.spending_as(owner, level):
-            reply = run_agent(_chat_key(owner), msg[:4000], owner=owner)
+            reply = run_agent(_chat_key(owner), msg[:4000], owner=owner,
+                              room_id=_my_room_id(owner, body.room_id))
     except budget.BudgetExceeded as exc:
         return {"text": str(exc), "paused": True, "tier": level, "layouts": [], "room_id": None, "cards": []}
     except LLMNotConfigured as exc:

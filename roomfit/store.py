@@ -135,3 +135,46 @@ def save_chat(chat: dict) -> None:
         # Keep the stored history bounded; the agent only replays recent turns.
         chat["history"] = chat.get("history", [])[-40:]
         _write_json(_dir("chats") / f"{_safe(chat['chat_key'])}.json", chat)
+
+
+def room_chat_key(chat_key: str, room_id: str | None) -> str:
+    return f"{chat_key}.{room_id}" if room_id else chat_key
+
+
+def load_room_chat(chat_key: str, room_id: str | None) -> dict:
+    """The conversation about one room. ``chat_key`` alone holds which room is active."""
+    if not room_id:
+        return load_chat(chat_key)
+    chat = load_chat(room_chat_key(chat_key, room_id))
+    chat["room_id"] = room_id
+    if not chat.get("history"):
+        # Chats from before each room had its own: they carry on in the room that was active.
+        home = load_chat(chat_key)
+        if home.get("history") and home.get("room_id") == room_id:
+            chat["history"] = home.pop("history")
+            save_chat(chat)
+            home["history"] = []
+            save_chat(home)
+    return chat
+
+
+# --- deleting a room -----------------------------------------------------
+
+def delete_room(room_id: str, owner: str) -> None:
+    """Delete a room and everything made from it: its chats, its layouts, and the video it was scanned from."""
+    import shutil
+    safe = _safe(room_id)
+    with _lock:
+        (_dir("rooms") / f"{safe}.json").unlink(missing_ok=True)
+        for p in _dir("chats").glob(f"*.{safe}.json"):
+            p.unlink(missing_ok=True)
+        for p in _dir("layouts").glob("*.json"):
+            meta = _read_json(p) or {}
+            if meta.get("room_id") == room_id and meta.get("owner") == owner:
+                p.with_suffix(".png").unlink(missing_ok=True)
+                p.unlink(missing_ok=True)
+        for p in _dir("jobs").glob("*.json"):
+            job = _read_json(p) or {}
+            if job.get("room_id") == room_id and job.get("owner") == owner:
+                shutil.rmtree(_dir("uploads") / _safe(job.get("id") or p.stem), ignore_errors=True)
+                p.unlink(missing_ok=True)

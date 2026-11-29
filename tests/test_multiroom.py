@@ -61,5 +61,5 @@ def test_unknown_room_gets_a_helpful_error():
 def test_switch_room():
     s = _home()
     out = s.switch_room({"room": "kitchen"})
-    assert out["active_room"] == "Kitchen, ground floor" and s.chat["room_id"] == "room_kitchen"
+    assert out["active_room"] == "Kitchen, ground floor" and s.room.id == "room_kitchen"
     assert "Their other rooms" in agent._context_line(s.room, s._my_rooms())
