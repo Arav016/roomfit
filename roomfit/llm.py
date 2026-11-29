@@ -58,6 +58,16 @@ def discover_gateway(provider: str) -> str | None:
                 walk(v)
 
     walk(data)
+    # The live list has {"available": [...providers...], "connections": [...]}. If a
+    # connection names its provider and id but carries no URL, build the URL ourselves.
+    conns = data.get("connections") if isinstance(data, dict) else None
+    for c in conns if isinstance(conns, list) else []:
+        if not isinstance(c, dict) or str(c.get("provider", "")).lower() != provider:
+            continue
+        conn_id = c.get("id") or c.get("connection_id")
+        if conn_id and not any(str(conn_id) in u for u in found):
+            base = s.sprites_gateway_list_url.rsplit("/list", 1)[0]
+            found.append(f"{base}/{provider}/{conn_id}")
     # Prefer a URL that already includes a connection id: /gateway/<provider>/<conn>
     found.sort(key=lambda u: -u.count("/"))
     return found[0] if found else None

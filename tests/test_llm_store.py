@@ -74,3 +74,16 @@ def test_gateway_client_sends_no_auth_headers(monkeypatch):
     llm.get_client.cache_clear()
     assert seen["url"] == "https://api.sprites.dev/v1/gateway/anthropic/conn_x/v1/messages"
     assert "x-api-key" not in seen["headers"] and "authorization" not in seen["headers"]
+
+
+def test_discover_gateway_live_list_shape(monkeypatch):
+    # The shape the real endpoint returns: providers under "available" (no URLs),
+    # live ones under "connections".
+    payload = {
+        "available": [{"provider": "anthropic", "display_name": "Anthropic", "default_scopes": []}],
+        "connections": [{"provider": "anthropic", "id": "conn_abc123", "display_name": "Anthropic"}],
+    }
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Resp(payload))
+    assert llm.discover_gateway("anthropic") == "https://api.sprites.dev/v1/gateway/anthropic/conn_abc123"
+    payload["connections"] = []
+    assert llm.discover_gateway("anthropic") is None  # available is not connected
