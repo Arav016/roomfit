@@ -1,29 +1,54 @@
-import { RoomViewer } from "/static/viewer.js";
+import { Maquette } from "/static/scene.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { chatKey: null, roomId: null, room: null, token: localStorage.getItem("roomfit_token") || "", view: "3d" };
-
-state.chatKey = localStorage.getItem("roomfit_chat");
+const state = {
+  chatKey: localStorage.getItem("roomfit_chat"),
+  token: localStorage.getItem("roomfit_token") || "",
+  room: null,
+  rooms: [],
+  shown: null,  // layout id currently placed in the model
+};
 if (!state.chatKey) {
   state.chatKey = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
   localStorage.setItem("roomfit_chat", state.chatKey);
 }
 
-let viewer = null;
-try { viewer = new RoomViewer($("viewer3d")); } catch (e) { console.warn("3D viewer unavailable", e); }
+const model = new Maquette($("stage"), $("labels"), $("hoverTip"));
+
+// Tell the 3D view which parts of the screen are covered, so the room centres in what's left.
+function updateInsets() {
+  const narrow = matchMedia("(max-width: 900px)").matches;
+  const agent = $("agent").getBoundingClientRect();
+  const hero = !$("hero").hidden;
+  const ins = { top: 64, left: 0, right: 0, bottom: 0 };
+  if (narrow) {
+    ins.bottom = Math.max(innerHeight - agent.top, 0);
+    if (hero) ins.top = Math.min(innerHeight * .5, $("hero").getBoundingClientRect().bottom);
+  } else {
+    ins.right = innerWidth - agent.left + 10;
+    if (hero) ins.left = Math.min(innerWidth * .4, 600);
+    else { ins.bottom = 110; ins.left = 140; }
+  }
+  model.setInsets(ins);
+}
+addEventListener("resize", updateInsets);
+$("agent").addEventListener("transitionend", updateInsets);
+
+// ------------------------------------------------------------------ api
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (state.token) headers["X-RoomFit-Token"] = state.token;
-  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
-  const res = await fetch(path, { ...opts, headers });
+  const init = { ...opts, headers };
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
+  const res = await fetch(path, init);
   if (res.status === 401) { await askToken(); return api(path, opts); }
   if (!res.ok) {
-    let detail = res.statusText;
-    try { detail = (await res.json()).detail || detail; } catch {}
+    let detail = `${res.status} ${res.statusText}`;
+    try { detail = (await res.json()).detail || detail; } catch { /* not json */ }
     throw new Error(detail);
   }
-  return res.headers.get("content-type")?.includes("json") ? res.json() : res;
+  return res.json();
 }
 
 function askToken() {
@@ -38,203 +63,364 @@ function askToken() {
   });
 }
 
-// ---------------------------------------------------------------- room
+const withToken = (url) => (state.token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(state.token)}` : url);
 
-async function loadRooms(selectId) {
-  const rooms = await api("/api/rooms");
+// ------------------------------------------------------------------ rooms
+
+async function loadRooms(selectId, { intro = false } = {}) {
+  state.rooms = await api("/api/rooms");
   const sel = $("roomSelect");
   sel.innerHTML = "";
-  if (!rooms.length) {
-    sel.innerHTML = "<option>No rooms yet</option>";
-    sel.disabled = true;
-  } else {
-    sel.disabled = false;
-    for (const r of rooms) {
-      const o = document.createElement("option");
-      o.value = r.id;
-      o.textContent = `${r.name} (${Math.round(r.width)} x ${Math.round(r.depth)} cm)`;
-      sel.appendChild(o);
-    }
+  for (const r of state.rooms) {
+    const o = document.createElement("option");
+    o.value = r.id;
+    o.textContent = r.name;
+    sel.appendChild(o);
   }
-  const id = selectId || state.roomId || rooms[0]?.id;
-  if (id) { sel.value = id; await showRoom(id); }
-  else { $("emptyRoom").classList.remove("hidden"); }
+  const id = selectId || state.room?.id || state.rooms[0]?.id;
+  if (!id) return showHero();
+  sel.value = id;
+  await showRoom(id, { intro });
 }
 
-async function showRoom(id, { activate = true } = {}) {
+async function showRoom(id, { intro = false, activate = true } = {}) {
   const room = await api(`/api/rooms/${id}`);
-  state.room = room; state.roomId = id;
-  $("emptyRoom").classList.add("hidden");
-  $("viewerBanner").classList.add("hidden");
-  viewer?.show(room);
-  $("planImg").src = withToken(`/api/rooms/${id}/plan.png?v=${Date.now()}`);
-  const fixed = room.objects.filter(o => !o.movable).length;
-  $("roomMeta").textContent = `${(room.width / 100).toFixed(2)} x ${(room.depth / 100).toFixed(2)} m, ` +
-    `${room.objects.length} items (${fixed} fixed), accuracy about +/-${Math.round(room.uncertainty_cm)} cm`;
+  state.room = room;
+  $("hero").hidden = true;
+  $("scrim").hidden = true;
+  updateInsets();
+  $("barRoom").hidden = false;
+  $("ticket").hidden = false;
+  closeProposal(true);
+  model.setRoom(room, { intro });
+  $("ticketName").textContent = room.name;
+  $("ticketDims").textContent = `${(room.width / 100).toFixed(2)} x ${(room.depth / 100).toFixed(2)} m`;
+  const fixed = room.objects.filter((o) => !o.movable).length;
+  $("ticketMeta").textContent =
+    `Ceiling ${(room.height / 100).toFixed(2)} m. ${room.objects.length} pieces, ${fixed} built in. ` +
+    `Measured to about ${Math.round(room.uncertainty_cm)} cm.`;
   if (activate) await api(`/api/rooms/${id}/activate`, { method: "POST", json: { chat_key: state.chatKey } });
 }
 
-function withToken(url) {
-  return state.token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(state.token)}` : url;
+async function showHero() {
+  $("hero").hidden = false;
+  $("scrim").hidden = false;
+  updateInsets();
+  $("barRoom").hidden = true;
+  $("ticket").hidden = true;
+  try {
+    const preview = await (await fetch("/api/sample-preview")).json();
+    model.setRoom(preview, { intro: true, spin: true });
+  } catch { /* the headline still works without the backdrop */ }
 }
 
-async function showLayout3d(layoutId) {
-  const meta = await api(`/api/layouts/${layoutId}`);
-  const moved = new Set((meta.fit?.moves || []).map(m => m.object_id));
-  viewer?.show(meta.room_after, { newId: "__new__", moved });
-  setView("3d");
-  const b = $("viewerBanner");
-  b.innerHTML = "";
-  const span = document.createElement("span");
-  span.textContent = `Proposed: ${meta.title}. ${meta.fit?.summary || ""}`;
-  const btn = document.createElement("button");
-  btn.className = "ghost small"; btn.textContent = "Back to my room";
-  btn.onclick = () => { b.classList.add("hidden"); viewer?.show(state.room); };
-  b.append(span, btn);
-  b.classList.remove("hidden");
-}
+$("roomSelect").addEventListener("change", (e) => showRoom(e.target.value, { intro: true }));
+document.querySelectorAll(".views button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".views button").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+  model.setView(b.dataset.view);
+}));
 
-function setView(v) {
-  state.view = v;
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.view === v));
-  $("viewer3d").classList.toggle("hidden", v !== "3d");
-  $("planImg").classList.toggle("hidden", v !== "plan");
-}
-document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => setView(t.dataset.view)));
-$("roomSelect").addEventListener("change", (e) => showRoom(e.target.value));
-
-// ---------------------------------------------------------------- scan
-
-const openScan = () => { $("scanForm").classList.remove("hidden"); $("scanForm").scrollIntoView({ behavior: "smooth" }); };
-$("openScan").onclick = openScan;
-$("openScan2").onclick = openScan;
-$("cancelScan").onclick = () => $("scanForm").classList.add("hidden");
-$("useSample").onclick = async () => {
+async function useSample() {
   const r = await api("/api/rooms/sample", { method: "POST", json: { chat_key: state.chatKey } });
-  await loadRooms(r.id);
-};
-$("scanFiles").addEventListener("change", (e) => {
-  const files = [...e.target.files];
-  $("dropText").textContent = files.length ? files.map(f => f.name).join(", ") : "Choose a video of your room";
+  await loadRooms(r.id, { intro: true });
+  $("ask").focus();
+}
+$("heroSample").addEventListener("click", useSample);
+
+// ------------------------------------------------------------------ proposals
+
+async function placeLayout(layoutId, card) {
+  const meta = await api(`/api/layouts/${layoutId}`);
+  state.shown = layoutId;
+  model.showProposal(meta);
+  document.querySelectorAll(".tag").forEach((t) => t.classList.toggle("is-shown", t.dataset.layout === layoutId));
+  const price = card?.price != null ? `${money(card.price, card.currency)}, ` : "";
+  $("proposalTitle").textContent = meta.title;
+  $("proposalText").textContent = `${price}${sentence(meta.fit?.summary || "")}`;
+  const link = $("proposalLink");
+  link.hidden = !card?.url;
+  if (card?.url) link.href = card.url;
+  $("proposal").hidden = false;
+}
+
+function closeProposal(silent = false) {
+  state.shown = null;
+  $("proposal").hidden = true;
+  document.querySelectorAll(".tag.is-shown").forEach((t) => t.classList.remove("is-shown"));
+  model.clearProposal(silent);
+}
+$("proposalClose").addEventListener("click", () => closeProposal());
+
+// ------------------------------------------------------------------ chat
+
+const GROUPS = [
+  ["fits", "Fits as it is"],
+  ["move", "Fits if you move something"],
+  ["over", "Fits, but over your budget"],
+  ["no", "Doesn't fit"],
+  ["unknown", "Can't check the fit"],
+];
+
+function verdict(card) {
+  const s = card.fit?.status;
+  if (s === "does_not_fit") return "no";
+  if (s !== "fits" && s !== "fits_with_rearrangement") return "unknown";
+  if (card.budget_status === "slightly_over_budget") return "over";
+  return s === "fits" ? "fits" : "move";
+}
+
+function money(v, cur = "USD") {
+  try { return new Intl.NumberFormat("en-US", { style: "currency", currency: cur || "USD" }).format(v); }
+  catch { return `${cur} ${v}`; }
+}
+const sentence = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1).replace(/\s*\.$/, "") + "." : "");
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function tagFor(card) {
+  const v = verdict(card);
+  const t = el("article", `tag v-${v}`);
+  if (card.fit?.layout_id) t.dataset.layout = card.fit.layout_id;
+  t.append(el("h5", "tag-title", card.title));
+  if (card.retailer) t.append(el("p", "tag-shop", card.retailer));
+  if (card.price != null) {
+    const p = el("div", "tag-price");
+    p.append(el("span", "now", money(card.price, card.currency)));
+    if (card.original_price && card.original_price > card.price) {
+      p.append(el("s", null, money(card.original_price, card.currency)));
+      if (card.discount_pct) p.append(el("span", "off", `${card.discount_pct}% off`));
+    }
+    t.append(p);
+  }
+  if (card.dimensions && !card.dimensions.includes("not listed")) t.append(el("p", "tag-size", card.dimensions.replace(/\s*\(.*\)$/, "")));
+  const fit = card.fit || {};
+  let line = fit.summary || "";
+  if (v === "no" && fit.reasons?.length) line = fit.reasons.join(". ");
+  t.append(el("p", "tag-verdict", sentence(line.replace(/^Does not fit:\s*/i, ""))));
+  if (v === "over") t.append(el("p", "tag-budget", sentence(card.budget.replace("OVER", "over"))));
+  for (const w of fit.warnings || []) t.append(el("p", "tag-warn", sentence(w)));
+  const actions = el("div", "tag-actions");
+  if (fit.layout_id) {
+    const b = el("button", "btn btn-tape", "Show in room");
+    b.type = "button";
+    b.addEventListener("click", () => placeLayout(fit.layout_id, card));
+    actions.append(b);
+  }
+  if (card.url) {
+    const a = el("a", "btn btn-quiet", "View deal");
+    a.href = card.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    actions.append(a);
+  }
+  if (actions.children.length) t.append(actions);
+  return t;
+}
+
+function renderCards(cards) {
+  const wrap = el("div", "results");
+  for (const [key, title] of GROUPS) {
+    const list = cards.filter((c) => verdict(c) === key);
+    if (!list.length) continue;
+    const g = el("section", "group");
+    const h = el("h4", null, title);
+    h.append(el("small", null, String(list.length)));
+    const tags = el("div", "tags");
+    list.forEach((c) => tags.append(tagFor(c)));
+    g.append(h, tags);
+    wrap.append(g);
+  }
+  return wrap;
+}
+
+function addTurn(role, text) {
+  const node = el("div", role === "user" ? "msg-you" : "msg-agent", text);
+  $("thread").append(node);
+  node.scrollIntoView({ block: "end" });
+  return node;
+}
+
+async function ask(text) {
+  text = text.trim();
+  if (!text) return;
+  $("intro").hidden = true;
+  addTurn("user", text);
+  $("ask").value = "";
+  autosize();
+  $("send").disabled = true;
+  const working = el("div", "working");
+  const clock = el("time", null, "0 s");
+  working.append(el("span", "working-tape"), el("span", null, "Checking this week's deals against your room"), clock);
+  $("thread").append(working);
+  working.scrollIntoView({ block: "end" });
+  const t0 = performance.now();
+  const timer = setInterval(() => { clock.textContent = `${Math.round((performance.now() - t0) / 1000)} s`; }, 1000);
+  try {
+    const r = await api("/api/chat", { method: "POST", json: { chat_key: state.chatKey, message: text } });
+    working.remove();
+    const reply = addTurn("agent", r.text || "Done.");
+    if (r.cards?.length) {
+      const res = renderCards(r.cards);
+      $("thread").append(res);
+    }
+    if (r.room_id && r.room_id === state.room?.id) {
+      const fresh = await api(`/api/rooms/${r.room_id}`);
+      if (JSON.stringify(fresh.objects) !== JSON.stringify(state.room.objects) || fresh.width !== state.room.width) {
+        await showRoom(r.room_id, { activate: false });
+      }
+    }
+    // Put the agent's top pick straight into the room.
+    const first = r.layouts?.[0];
+    if (first) {
+      const card = (r.cards || []).find((c) => c.fit?.layout_id === first.id);
+      await placeLayout(first.id, card);
+    }
+    reply.scrollIntoView({ block: "start" });
+  } catch (err) {
+    working.remove();
+    $("thread").append(el("div", "msg-error", `That didn't work: ${err.message}`));
+  } finally {
+    clearInterval(timer);
+    $("send").disabled = false;
+  }
+}
+
+function autosize() {
+  const a = $("ask");
+  a.style.height = "auto";
+  a.style.height = `${Math.min(a.scrollHeight, 120)}px`;
+}
+$("ask").addEventListener("input", autosize);
+$("ask").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask($("ask").value); }
 });
+$("composer").addEventListener("submit", (e) => { e.preventDefault(); ask($("ask").value); });
+$("asks").addEventListener("click", async (e) => {
+  if (e.target.tagName !== "BUTTON") return;
+  if (!state.room) await useSample();
+  ask(e.target.textContent);
+});
+
+$("agentHandle").addEventListener("click", () => {
+  if (!matchMedia("(max-width: 900px)").matches) return;
+  const collapsed = $("agent").classList.toggle("collapsed");
+  $("agentHandle").setAttribute("aria-expanded", String(!collapsed));
+});
+
+// ------------------------------------------------------------------ scanning
+
+const dialog = $("scanDialog");
+const openScan = () => { resetScan(); dialog.showModal(); };
+$("heroScan").addEventListener("click", openScan);
+$("ticketScan").addEventListener("click", openScan);
+$("scanClose").addEventListener("click", () => dialog.close());
+
+function resetScan() {
+  $("scanProgress").hidden = true;
+  $("scanGo").disabled = false;
+  $("filmstrip").innerHTML = "";
+  $("scanMsg").textContent = "";
+  document.querySelectorAll("#steps li").forEach((li) => li.className = "");
+}
+
+function setFiles(files) {
+  if (!files.length) return;
+  const f = files[0];
+  const v = $("scanPreview");
+  if (f.type.startsWith("video/")) {
+    v.src = URL.createObjectURL(f);
+    v.hidden = false;
+    v.play().catch(() => {});
+  } else {
+    v.hidden = true;
+  }
+  $("dropCopy").textContent = files.length > 1 ? `${files.length} files` : f.name;
+}
+$("scanFiles").addEventListener("change", (e) => setFiles([...e.target.files]));
+const drop = $("drop");
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("drag"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("drag"); }));
+drop.addEventListener("drop", (e) => {
+  const dt = new DataTransfer();
+  [...e.dataTransfer.files].forEach((f) => dt.items.add(f));
+  $("scanFiles").files = dt.files;
+  setFiles([...dt.files]);
+});
+
+function step(name) {
+  const order = ["upload", "extracting", "reconstructing", "done"];
+  const i = order.indexOf(name);
+  document.querySelectorAll("#steps li").forEach((li, k) => {
+    li.className = k < i || name === "done" ? "done" : k === i ? "now" : "";
+  });
+}
 
 $("scanForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const files = $("scanFiles").files;
-  if (!files.length) return;
+  if (!files.length) { $("dropCopy").textContent = "Choose a video of your room first"; return; }
   const fd = new FormData();
   for (const f of files) fd.append("files", f);
   fd.append("hint", $("scanHint").value);
   fd.append("name", $("scanName").value);
   fd.append("chat_key", state.chatKey);
-  $("scanBtn").disabled = true;
-  const status = $("scanStatus");
-  status.innerHTML = `Uploading...<div class="bar"><i></i></div>`;
+  $("scanGo").disabled = true;
+  $("scanProgress").hidden = false;
+  step("upload");
+  $("scanMsg").textContent = "Uploading your video";
   try {
     const { job_id } = await api("/api/scan", { method: "POST", body: fd });
-    while (true) {
-      await new Promise(r => setTimeout(r, 2500));
+    let shown = 0;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 2000));
       const j = await api(`/api/jobs/${job_id}`);
-      if (j.state === "done") {
-        status.textContent = j.message;
-        $("scanForm").classList.add("hidden");
-        await loadRooms(j.room_id);
-        addMsg("bot", `${j.message} Have a look at the 3D model, and tell me if anything is off (e.g. "the room is 3.2 m wide" or "the wardrobe is built in"). What would you like to buy?`);
-        break;
+      if (j.state === "error") { $("scanMsg").textContent = `${j.message} Try a slower, steadier video.`; $("scanGo").disabled = false; return; }
+      step(j.state === "queued" ? "extracting" : j.state);
+      $("scanMsg").textContent = j.message || "";
+      for (; shown < (j.frames || 0); shown++) {
+        const img = el("img");
+        img.src = withToken(`/api/jobs/${job_id}/frames/${shown}.jpg`);
+        img.alt = `Frame ${shown + 1} picked from your video`;
+        $("filmstrip").append(img);
       }
-      if (j.state === "error") { status.textContent = j.message; break; }
-      status.innerHTML = `${escapeHtml(j.message || j.state)}<div class="bar"><i></i></div>`;
+      if (j.state === "done") {
+        await new Promise((r) => setTimeout(r, 900));
+        dialog.close();
+        await loadRooms(j.room_id, { intro: true });
+        $("intro").hidden = true;
+        addTurn("agent", `${j.message} Hover any piece to check its size. If something's off, tell me, for example "the room is 3.2 m wide" or "the wardrobe is built in". What are you shopping for?`);
+        return;
+      }
     }
   } catch (err) {
-    status.textContent = `Upload failed: ${err.message}`;
-  } finally {
-    $("scanBtn").disabled = false;
+    $("scanMsg").textContent = `Upload failed: ${err.message}`;
+    $("scanGo").disabled = false;
   }
 });
 
-// ---------------------------------------------------------------- chat
-
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-function linkify(text) {
-  return escapeHtml(text).replace(/(https?:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
-}
-
-function addMsg(role, text, layouts = []) {
-  const div = document.createElement("div");
-  div.className = `msg ${role}`;
-  div.innerHTML = linkify(text);
-  if (layouts.length) {
-    const wrap = document.createElement("div");
-    wrap.className = "layouts";
-    for (const l of layouts) {
-      const card = document.createElement("div");
-      card.className = "layout-card";
-      const img = document.createElement("img");
-      img.src = l.url; img.alt = `Proposed layout for ${l.title}`; img.loading = "lazy";
-      img.onclick = () => window.open(l.url, "_blank");
-      const foot = document.createElement("div");
-      foot.className = "lc-foot";
-      const tag = document.createElement("span");
-      tag.className = `tag ${l.status === "fits_with_rearrangement" ? "move" : ""}`;
-      tag.textContent = l.status === "fits_with_rearrangement" ? "fits if you move things" : "fits as-is";
-      const btn = document.createElement("button");
-      btn.className = "ghost small"; btn.textContent = "View in 3D";
-      btn.onclick = () => showLayout3d(l.id);
-      foot.append(tag, btn);
-      card.append(img, foot);
-      wrap.appendChild(card);
-    }
-    div.appendChild(wrap);
-  }
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
-  return div;
-}
-
-async function send(text) {
-  text = text.trim();
-  if (!text) return;
-  addMsg("user", text);
-  $("chatInput").value = "";
-  $("sendBtn").disabled = true;
-  const thinking = addMsg("bot thinking", "Searching deals and checking them against your room...");
-  try {
-    const r = await api("/api/chat", { method: "POST", json: { chat_key: state.chatKey, message: text } });
-    thinking.remove();
-    addMsg("bot", r.text || "(no reply)", r.layouts || []);
-    if (r.room_id && r.room_id === state.roomId) {
-      // The agent may have corrected the room; refresh the model quietly.
-      await showRoom(r.room_id, { activate: false });
-    }
-  } catch (err) {
-    thinking.remove();
-    addMsg("bot error", `Something went wrong: ${err.message}`);
-  } finally {
-    $("sendBtn").disabled = false;
-  }
-}
-
-$("chatForm").addEventListener("submit", (e) => { e.preventDefault(); send($("chatInput").value); });
-$("chatInput").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send($("chatInput").value); }
-});
-$("chips").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON") send(e.target.textContent); });
-
-// ---------------------------------------------------------------- boot
+// ------------------------------------------------------------------ boot
 
 (async () => {
   try {
-    const h = await (await fetch("/api/health")).json();
-    $("status").textContent = `${h.on_sprite ? "Running on a Fly.io Sprite" : "Running locally"} · deals: ${h.product_source}`;
-    if (h.auth_required && !state.token) await askToken();
-    const chat = await api(`/api/chat/${state.chatKey}`);
-    state.roomId = chat.room_id;
-    for (const m of chat.history.slice(-10)) addMsg(m.role === "user" ? "user" : "bot", m.content);
-    await loadRooms(chat.room_id);
+    const engine = await model.init();
+    updateInsets();
+    $("engine").textContent = `Rendered with ${engine}`;
   } catch (err) {
-    $("status").textContent = `Error: ${err.message}`;
+    console.error(err);
+    const f = el("div", "fallback", "Your browser couldn't start the 3D view. The agent still works on the right.");
+    document.body.prepend(f);
+  }
+  try {
+    const health = await (await fetch("/api/health")).json();
+    if (health.auth_required && !state.token) await askToken();
+    const chat = await api(`/api/chat/${state.chatKey}`);
+    for (const m of chat.history.slice(-8)) addTurn(m.role === "user" ? "user" : "agent", m.content);
+    if (chat.history.length) $("intro").hidden = true;
+    await loadRooms(chat.room_id, { intro: true });
+  } catch (err) {
+    $("thread").append(el("div", "msg-error", `Couldn't load RoomFit: ${err.message}`));
   }
 })();

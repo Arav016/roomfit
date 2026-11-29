@@ -127,6 +127,12 @@ def activate(room_id: str, body: Activate) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/sample-preview")
+def sample_preview() -> dict:
+    """The sample room as data, without saving it, for the first-visit backdrop."""
+    return sample_bedroom().model_dump()
+
+
 @app.post("/api/rooms/sample", dependencies=[Depends(require_token)])
 def create_sample(body: Activate) -> dict:
     r = store.save_room(sample_bedroom())
