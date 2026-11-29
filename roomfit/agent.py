@@ -21,7 +21,8 @@ from .llm import create_message, ensure_not_refused, text_of
 from .products import ProductSearchError, check_budget, search_products
 from .products.base import Product, SearchResult
 from .render import render_layout
-from .room import Opening, Room, RoomObject
+from .room import Opening, Room, RoomObject, new_id
+from .samples import SAMPLE_ID
 
 log = logging.getLogger(__name__)
 
@@ -164,9 +165,12 @@ class AgentReply:
 class Session:
     """One reply's worth of state: the chat, the room, and what to attach."""
 
-    def __init__(self, chat_key: str) -> None:
+    def __init__(self, chat_key: str, owner: str | None = None) -> None:
+        self.owner = owner
         self.chat = store.load_chat(chat_key)
-        self.room: Room | None = store.load_room(self.chat["room_id"]) if self.chat.get("room_id") else None
+        room = store.load_room(self.chat["room_id"]) if self.chat.get("room_id") else None
+        # Never work on a room this visitor isn't allowed to see.
+        self.room: Room | None = room if store.owns(owner, room) or owner is None else None
         self.layouts: list[str] = []
         self.cards: list[dict] = []
         self.produced_rearrangements: list[str] = []
@@ -187,7 +191,8 @@ class Session:
         if res.status != "does_not_fit":
             png = render_layout(self.room, res, title[:40], price_note)
             after = apply_result(self.room, res, title)
-            layout_id = store.save_layout(png, {"room_id": self.room.id, "title": title, "price_note": price_note,
+            layout_id = store.save_layout(png, {"room_id": self.room.id, "owner": self.owner,
+                                               "title": title, "price_note": price_note,
                                                "fit": out, "room_after": after.model_dump()})
             out["layout_id"] = layout_id
             (self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits) \
@@ -284,6 +289,11 @@ class Session:
             return {"error": "No room scanned yet."}
         applied, problems = [], []
         room = self.room.model_copy(deep=True)
+        if room.id == SAMPLE_ID:
+            # The sample is shared, so edits go into the owner's own private copy of it.
+            room.id = new_id("room")
+            room.name = "My copy of the sample bedroom"
+            room.owner = self.owner
         for ch in args.get("changes", []):
             v = {k: val for k, val in (ch.get("values") or {}).items() if val is not None}
             action, target = ch["action"], ch.get("target", "")
@@ -326,6 +336,7 @@ class Session:
             except (KeyError, ValueError, TypeError) as exc:
                 problems.append(f"{action} {target}: {exc}")
         self.room = room.sanitize()
+        self.chat["room_id"] = self.room.id
         store.save_room(self.room)
         return {"applied": applied, "problems": problems, "room": self.room.summary()}
 
@@ -360,8 +371,8 @@ def _context_line(room: Room | None) -> str:
             f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.]")
 
 
-def run_agent(chat_key: str, user_text: str) -> AgentReply:
-    sess = Session(chat_key)
+def run_agent(chat_key: str, user_text: str, owner: str | None = None) -> AgentReply:
+    sess = Session(chat_key, owner)
     history = sess.chat.get("history", [])[-HISTORY_TURNS * 2:]
     messages: list[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
     messages.append({"role": "user", "content": f"{_context_line(sess.room)}\n\n{user_text}"})

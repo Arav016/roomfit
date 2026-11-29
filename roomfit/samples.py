@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from .room import Opening, Room, RoomObject
 
+# The one shared room. Everyone can see it; nobody can change it (editing it
+# through the agent gives you your own private copy).
+SAMPLE_ID = "sample"
+
 
 def sample_bedroom() -> Room:
     return Room(
+        id=SAMPLE_ID,
         name="Sample bedroom",
+        created_at="2026-11-28T00:00:00+00:00",
         width=360,
         depth=420,
         height=250,

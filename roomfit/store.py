@@ -51,21 +51,37 @@ def _read_json(path: Path, default: Any = None) -> Any:
 # --- rooms ---------------------------------------------------------------
 
 def save_room(room: Room) -> Room:
+    from .samples import SAMPLE_ID
+    if room.id == SAMPLE_ID:
+        raise ValueError("the shared sample room is read-only; save a copy instead")
     with _lock:
         _write_json(_dir("rooms") / f"{_safe(room.id)}.json", room.model_dump())
     return room
 
 
 def load_room(room_id: str) -> Room | None:
+    """Load a room by id. Callers must check ownership; see owns()."""
+    from .samples import SAMPLE_ID, sample_bedroom
+    if room_id == SAMPLE_ID:
+        return sample_bedroom()
     data = _read_json(_dir("rooms") / f"{_safe(room_id)}.json")
     return Room.model_validate(data) if data else None
 
 
-def list_rooms() -> list[Room]:
+def owns(owner: str | None, room: Room | None) -> bool:
+    """May this visitor see this room? The sample is shared; every other room is private."""
+    from .samples import SAMPLE_ID
+    if room is None:
+        return False
+    return room.id == SAMPLE_ID or (owner is not None and room.owner == owner)
+
+
+def list_rooms(owner: str) -> list[Room]:
+    """This visitor's own rooms (the shared sample is not included)."""
     rooms = []
     for p in _dir("rooms").glob("*.json"):
         data = _read_json(p)
-        if data:
+        if data and data.get("owner") == owner:
             rooms.append(Room.model_validate(data))
     return sorted(rooms, key=lambda r: r.created_at, reverse=True)
 

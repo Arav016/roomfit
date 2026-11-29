@@ -126,6 +126,9 @@ class Room(BaseModel):
     objects: list[RoomObject] = Field(default_factory=list)
     openings: list[Opening] = Field(default_factory=list)
     source: Literal["video", "manual", "demo"] = "manual"
+    # Who may see this room: the private owner id from the visitor's cookie.
+    # None only for the built-in sample room, which everyone shares read-only.
+    owner: str | None = None
     scale_note: str = ""
     uncertainty_cm: float = Field(default=10, ge=0, description="rough +/- error of measurements")
     notes: str = ""
@@ -134,6 +137,10 @@ class Room(BaseModel):
     @property
     def bounds(self) -> Rect:
         return Rect(0.0, 0.0, self.width, self.depth)
+
+    def public(self) -> dict:
+        """The room as sent to a browser: never includes the owner id."""
+        return self.model_dump(exclude={"owner"})
 
     def get(self, object_id: str) -> RoomObject | None:
         return next((o for o in self.objects if o.id == object_id), None)

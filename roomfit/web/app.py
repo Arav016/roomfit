@@ -1,4 +1,11 @@
-"""HTTP API and web UI. Run with: uvicorn roomfit.web.app:app --host 0.0.0.0 --port 8080"""
+"""HTTP API and web UI. Run with: uvicorn roomfit.web.app:app --host 0.0.0.0 --port 8080
+
+Privacy model: every visitor gets a random private id in an HttpOnly cookie on
+their first page load. Rooms, chats, layouts, uploads and scan frames are tagged
+with that id, and every endpoint checks it. Something that belongs to someone else
+answers 404, exactly like something that doesn't exist. The one exception is the
+built-in sample bedroom, which everyone shares read-only.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +13,11 @@ import hmac
 import logging
 import os
 import re
+import secrets
 import shutil
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -20,7 +28,7 @@ from ..config import get_settings
 from ..llm import LLMNotConfigured, Refused
 from ..render import render_room
 from ..room import Room
-from ..samples import sample_bedroom
+from ..samples import SAMPLE_ID, sample_bedroom
 from ..scan.pipeline import run_scan
 from ..sprite import keep_awake, on_sprite
 
@@ -29,18 +37,18 @@ log = logging.getLogger("roomfit")
 
 STATIC = Path(__file__).with_name("static")
 MEDIA_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv", ".jpg", ".jpeg", ".png", ".webp"}
-CHAT_KEY = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+OWNER_COOKIE = "rf_owner"
+OWNER_RE = re.compile(r"^[A-Za-z0-9_-]{40,64}$")
+COOKIE_MAX_AGE = 60 * 60 * 24 * 365 * 2
 
-app = FastAPI(title="RoomFit", version="0.1.0")
+app = FastAPI(title="RoomFit", version="0.2.0")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-def require_token(x_roomfit_token: str | None = Header(default=None), token: str | None = Query(default=None)):
-    """If ROOMFIT_ACCESS_TOKEN is set, every API call must carry it.
+# --- access -------------------------------------------------------------
 
-    A Sprite URL can be public, and each chat spends model credits, so this
-    keeps strangers out without a full login system.
-    """
+def require_token(x_roomfit_token: str | None = Header(default=None), token: str | None = Query(default=None)):
+    """If ROOMFIT_ACCESS_TOKEN is set, every API call must carry it (keeps strangers off your credits)."""
     expected = os.environ.get("ROOMFIT_ACCESS_TOKEN")
     if not expected:
         return
@@ -49,17 +57,73 @@ def require_token(x_roomfit_token: str | None = Header(default=None), token: str
         raise HTTPException(401, "Missing or wrong access token")
 
 
-def _chat_key(raw: str) -> str:
-    if not CHAT_KEY.match(raw or ""):
-        raise HTTPException(400, "bad chat key")
-    return f"web-{raw}"
+def _cookie_owner(request: Request) -> str | None:
+    v = request.cookies.get(OWNER_COOKIE)
+    return v if v and OWNER_RE.match(v) else None
+
+
+def _set_owner_cookie(request: Request, response: Response, owner: str) -> None:
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(OWNER_COOKIE, owner, max_age=COOKIE_MAX_AGE, httponly=True, secure=https,
+                        samesite="lax", path="/")
+
+
+def owner_id(request: Request, response: Response) -> str:
+    """This visitor's private id, issued on first contact."""
+    owner = _cookie_owner(request)
+    if owner is None:
+        owner = secrets.token_urlsafe(32)
+        _set_owner_cookie(request, response, owner)
+    return owner
+
+
+def existing_owner(request: Request) -> str:
+    """For file responses: no cookie means nothing here can be yours."""
+    owner = _cookie_owner(request)
+    if owner is None:
+        raise HTTPException(404, "not found")
+    return owner
+
+
+def _chat_key(owner: str) -> str:
+    return f"web-{owner}"
+
+
+def _room_for(owner: str, room_id: str) -> Room:
+    r = store.load_room(room_id)
+    if not store.owns(owner, r):
+        raise HTTPException(404, "room not found")
+    return r
+
+
+def _layout_for(owner: str, layout_id: str) -> dict:
+    meta = store.load_layout_meta(layout_id)
+    if meta is None or meta.get("owner") != owner:
+        raise HTTPException(404, "layout not found")
+    return meta
+
+
+def _job_for(owner: str, job_id: str) -> dict:
+    if not re.fullmatch(r"job_[0-9a-f]{10}", job_id):
+        raise HTTPException(404, "job not found")
+    j = store.load_job(job_id)
+    if j is None or j.get("owner") != owner:
+        raise HTTPException(404, "job not found")
+    return j
+
+
+def _public_job(j: dict) -> dict:
+    return {k: v for k, v in j.items() if k != "owner"}
 
 
 # --- pages --------------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
-def index() -> HTMLResponse:
-    return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
+def index(request: Request) -> HTMLResponse:
+    resp = HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
+    if _cookie_owner(request) is None:
+        _set_owner_cookie(request, resp, secrets.token_urlsafe(32))
+    return resp
 
 
 @app.get("/api/health")
@@ -72,56 +136,51 @@ def health() -> dict:
 
 @app.get("/api/usage", dependencies=[Depends(require_token)])
 def usage() -> dict:
-    """Estimated Claude spend so far (list prices; the Anthropic Console is authoritative)."""
+    """Estimated Claude spend so far, all visitors together (list prices; the Console is authoritative)."""
     from ..usage import summary
     return summary()
 
 
 # --- rooms --------------------------------------------------------------
 
+def _room_card(r: Room) -> dict:
+    return {"id": r.id, "name": r.name, "width": r.width, "depth": r.depth, "objects": len(r.objects),
+            "source": r.source, "created_at": r.created_at, "shared": r.id == SAMPLE_ID}
+
+
 @app.get("/api/rooms", dependencies=[Depends(require_token)])
-def rooms() -> list[dict]:
-    return [{"id": r.id, "name": r.name, "width": r.width, "depth": r.depth, "objects": len(r.objects),
-             "source": r.source, "created_at": r.created_at} for r in store.list_rooms()]
+def rooms(owner: str = Depends(owner_id)) -> list[dict]:
+    """Your own rooms, newest first, then the shared sample."""
+    return [_room_card(r) for r in store.list_rooms(owner)] + [_room_card(sample_bedroom())]
 
 
 @app.get("/api/rooms/{room_id}", dependencies=[Depends(require_token)])
-def room(room_id: str) -> dict:
-    r = store.load_room(room_id)
-    if r is None:
-        raise HTTPException(404, "room not found")
-    return r.model_dump()
+def room(room_id: str, owner: str = Depends(owner_id)) -> dict:
+    return _room_for(owner, room_id).public()
 
 
 @app.put("/api/rooms/{room_id}", dependencies=[Depends(require_token)])
-def replace_room(room_id: str, body: dict) -> dict:
-    if store.load_room(room_id) is None:
-        raise HTTPException(404, "room not found")
+def replace_room(room_id: str, body: dict, owner: str = Depends(owner_id)) -> dict:
+    if room_id == SAMPLE_ID:
+        raise HTTPException(403, "The sample room is shared and can't be changed.")
+    _room_for(owner, room_id)
     try:
-        r = Room.model_validate(body | {"id": room_id}).sanitize()
+        r = Room.model_validate(body | {"id": room_id, "owner": owner}).sanitize()
     except Exception as exc:
         raise HTTPException(422, f"invalid room: {exc}") from exc
     store.save_room(r)
-    return r.model_dump()
+    return r.public()
 
 
 @app.get("/api/rooms/{room_id}/plan.png", dependencies=[Depends(require_token)])
-def room_plan(room_id: str) -> Response:
-    r = store.load_room(room_id)
-    if r is None:
-        raise HTTPException(404, "room not found")
-    return Response(render_room(r), media_type="image/png")
-
-
-class Activate(BaseModel):
-    chat_key: str
+def room_plan(room_id: str, owner: str = Depends(owner_id)) -> Response:
+    return Response(render_room(_room_for(owner, room_id)), media_type="image/png")
 
 
 @app.post("/api/rooms/{room_id}/activate", dependencies=[Depends(require_token)])
-def activate(room_id: str, body: Activate) -> dict:
-    if store.load_room(room_id) is None:
-        raise HTTPException(404, "room not found")
-    chat = store.load_chat(_chat_key(body.chat_key))
+def activate(room_id: str, owner: str = Depends(owner_id)) -> dict:
+    _room_for(owner, room_id)
+    chat = store.load_chat(_chat_key(owner))
     chat["room_id"] = room_id
     store.save_chat(chat)
     return {"ok": True}
@@ -129,25 +188,15 @@ def activate(room_id: str, body: Activate) -> dict:
 
 @app.get("/api/sample-preview")
 def sample_preview() -> dict:
-    """The sample room as data, without saving it, for the first-visit backdrop."""
-    return sample_bedroom().model_dump()
-
-
-@app.post("/api/rooms/sample", dependencies=[Depends(require_token)])
-def create_sample(body: Activate) -> dict:
-    r = store.save_room(sample_bedroom())
-    chat = store.load_chat(_chat_key(body.chat_key))
-    chat["room_id"] = r.id
-    store.save_chat(chat)
-    return r.model_dump()
+    """The shared sample room, for the first-visit backdrop."""
+    return sample_bedroom().public()
 
 
 # --- scanning -----------------------------------------------------------
 
 @app.post("/api/scan", dependencies=[Depends(require_token)])
 async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...), hint: str = Form(""),
-               name: str = Form(""), chat_key: str = Form(...)) -> dict:
-    key = _chat_key(chat_key)
+               name: str = Form(""), owner: str = Depends(owner_id)) -> dict:
     s = get_settings()
     job_id, folder = store.new_job_dir()
     saved: list[Path] = []
@@ -156,6 +205,7 @@ async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...),
     for i, f in enumerate(files[:30]):
         ext = Path(f.filename or "").suffix.lower()
         if ext not in MEDIA_EXTS:
+            shutil.rmtree(folder, ignore_errors=True)
             raise HTTPException(415, f"unsupported file type {ext or '(none)'}; send a video or photos")
         dest = folder / f"input_{i:02d}{ext}"
         with dest.open("wb") as out:
@@ -168,34 +218,31 @@ async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...),
         saved.append(dest)
     if not saved:
         raise HTTPException(400, "no files")
-    store.save_job(job_id, {"id": job_id, "state": "queued", "message": "Upload received."})
-    background.add_task(run_scan, job_id, saved, hint, name or None, key)
+    store.save_job(job_id, {"id": job_id, "owner": owner, "state": "queued", "message": "Upload received."})
+    background.add_task(run_scan, job_id, saved, hint, name or None, _chat_key(owner), owner)
     return {"job_id": job_id}
 
 
 @app.get("/api/jobs/{job_id}/frames/{index}.jpg", dependencies=[Depends(require_token)])
-def job_frame(job_id: str, index: int) -> FileResponse:
-    """The keyframes picked from the video, so the scan screen can show what's being measured."""
-    if not re.fullmatch(r"job_[0-9a-f]{10}", job_id) or not 0 <= index < 100:
+def job_frame(job_id: str, index: int, owner: str = Depends(existing_owner)) -> FileResponse:
+    """The keyframes picked from your video. Photos of your room, so they're yours only."""
+    _job_for(owner, job_id)
+    if not 0 <= index < 100:
         raise HTTPException(404, "frame not found")
     p = get_settings().data_dir / "uploads" / job_id / "frames" / f"{index:02d}.jpg"
     if not p.exists():
         raise HTTPException(404, "frame not found")
-    return FileResponse(p, media_type="image/jpeg")
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
-def job(job_id: str) -> dict:
-    j = store.load_job(job_id)
-    if j is None:
-        raise HTTPException(404, "job not found")
-    return j
+def job(job_id: str, owner: str = Depends(owner_id)) -> dict:
+    return _public_job(_job_for(owner, job_id))
 
 
 # --- chat ---------------------------------------------------------------
 
 class ChatIn(BaseModel):
-    chat_key: str
     message: str
 
 
@@ -205,21 +252,24 @@ def _layout_view(lid: str) -> dict:
             "status": (meta.get("fit") or {}).get("status")}
 
 
-@app.get("/api/chat/{chat_key}", dependencies=[Depends(require_token)])
-def chat_history(chat_key: str) -> dict:
-    chat = store.load_chat(_chat_key(chat_key))
-    return {"room_id": chat.get("room_id"), "history": chat.get("history", [])}
+@app.get("/api/chat", dependencies=[Depends(require_token)])
+def chat_history(owner: str = Depends(owner_id)) -> dict:
+    chat = store.load_chat(_chat_key(owner))
+    room_id = chat.get("room_id")
+    if room_id and not store.owns(owner, store.load_room(room_id)):
+        room_id = None
+    return {"room_id": room_id, "history": chat.get("history", [])}
 
 
 @app.post("/api/chat", dependencies=[Depends(require_token)])
-def chat(body: ChatIn) -> dict:
+def chat(body: ChatIn, owner: str = Depends(owner_id)) -> dict:
     # A plain def runs in FastAPI's threadpool, so a long agent turn doesn't block the server.
     msg = body.message.strip()
     if not msg:
         raise HTTPException(400, "empty message")
     try:
         with keep_awake("roomfit-chat"):
-            reply = run_agent(_chat_key(body.chat_key), msg[:4000])
+            reply = run_agent(_chat_key(owner), msg[:4000], owner=owner)
     except LLMNotConfigured as exc:
         raise HTTPException(503, str(exc)) from exc
     except Refused as exc:
@@ -231,17 +281,17 @@ def chat(body: ChatIn) -> dict:
 # --- layouts ------------------------------------------------------------
 
 @app.get("/layouts/{layout_id}.png")
-def layout_png(layout_id: str) -> FileResponse:
-    # Unguessable ids, served without the token so <img> tags and shared links can load them.
+def layout_png(layout_id: str, owner: str = Depends(existing_owner)) -> FileResponse:
+    _layout_for(owner, layout_id)
     p = store.layout_png_path(layout_id)
     if not p.exists():
         raise HTTPException(404, "layout not found")
-    return FileResponse(p, media_type="image/png")
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/layouts/{layout_id}", dependencies=[Depends(require_token)])
-def layout_meta(layout_id: str) -> dict:
-    meta = store.load_layout_meta(layout_id)
-    if meta is None:
-        raise HTTPException(404, "layout not found")
+def layout_meta(layout_id: str, owner: str = Depends(owner_id)) -> dict:
+    meta = {k: v for k, v in _layout_for(owner, layout_id).items() if k != "owner"}
+    if isinstance(meta.get("room_after"), dict):
+        meta["room_after"] = {k: v for k, v in meta["room_after"].items() if k != "owner"}
     return meta
