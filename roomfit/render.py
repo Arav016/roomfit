@@ -183,6 +183,10 @@ def render_layout(room: Room, result: FitResult, product_name: str, price_note: 
         c.dashed_rect(m.old, MOVED_EDGE)
     for m in result.moves:
         c.d.rectangle(c.box(m.new.rect), fill=MOVED_FILL, outline=MOVED_EDGE, width=3)
+    if result.companion:  # something else you'd buy for this option, e.g. a TV stand
+        _, sp = result.companion
+        c.d.rectangle(c.box(sp.rect), fill=(214, 232, 248), outline=NEW_EDGE, width=2)
+        c.dashed_rect(sp.rect, NEW_EDGE, width=2)
     if result.placement:
         r = result.placement.rect
         c.d.rectangle(c.box(r), fill=NEW_FILL, outline=NEW_EDGE, width=4)

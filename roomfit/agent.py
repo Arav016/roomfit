@@ -48,7 +48,9 @@ How you answer (this matters most):
 - If nothing fits, say so plainly: "I checked N <things> on sale right now and none of them fit your room", then why (too deep for the free wall, too tall, and so on), and what size would fit. Never soften this into a maybe.
 - Mention products whose dimensions weren't listed only as a short "couldn't verify" note. Never present them as fitting.
 - If the fit tool warns that a fit is tight or the item may not fit through the door, pass that on.
-- TVs, mirrors and art never go on the floor: the fit tool mounts them on a wall or stands a TV on furniture. Say which, e.g. "mounted on the south wall, facing the bed" or "on top of the dresser", and mention the wall mount if one is needed.
+- TVs, mirrors and art never go on the floor: the fit tool mounts them on a wall or stands a TV on furniture, and only where you can see it from the bed or sofa. Say which, e.g. "mounted on the south wall, facing the bed" or "on top of the dresser", and mention the wall mount if one is needed.
+- A TV result can come with "options": other good ways to place it (mounted, on furniture they already have, or on a TV stand they'd add, with any furniture moves). Give the best one, then each other option in one short line. Not everyone wants a wall mount.
+- When an option is "On a new TV stand" and the owner hasn't said they want it mounted, you may run one find_furniture for a TV stand (category tv_stand, at least as wide as the option says) to quote what that stand would cost.
 - The website shows a price tag for every product you checked, with its price, discount, link, size and fit verdict, so don't repeat those details. Your message is the summary on top: 2-6 short lines. Say how many you checked, what the best pick is and why, what has to move for it, and anything over budget or tight.
 - Plain text, short lines, "-" bullets if needed, no tables, no markdown headings, no links.
 - If there's no room scan yet, tell the owner to upload a video walking slowly around the room (with "Scan my room": corners, doors and windows, about 30-60 seconds), and offer to search anyway without checking fit.
@@ -186,18 +188,23 @@ class Session:
             return {"error": "No room scanned yet. Ask the owner to send a video of the room."}
         return self.room.summary()
 
+    def _save_layout(self, res, out: dict, title: str, price_note: str) -> str:
+        png = render_layout(self.room, res, title[:40], price_note)
+        after = apply_result(self.room, res, title)
+        return store.save_layout(png, {"room_id": self.room.id, "owner": self.owner, "title": title,
+                                       "price_note": price_note, "fit": out, "room_after": after.model_dump()})
+
     def _fit_and_render(self, checker: FitChecker, spec: ItemSpec, title: str, price_note: str) -> dict:
         res = checker.check(spec)
         out = res.to_dict(self.room)
         if res.status != "does_not_fit":
-            png = render_layout(self.room, res, title[:40], price_note)
-            after = apply_result(self.room, res, title)
-            layout_id = store.save_layout(png, {"room_id": self.room.id, "owner": self.owner,
-                                               "title": title, "price_note": price_note,
-                                               "fit": out, "room_after": after.model_dump()})
+            layout_id = self._save_layout(res, out, title, price_note)
             out["layout_id"] = layout_id
-            (self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits) \
-                .append(layout_id)
+            bucket = self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits
+            bucket.append(layout_id)
+            # Other sensible ways to place it (a TV: mounted, on furniture, on a stand you'd add)
+            for opt, opt_out in zip(res.options, out.get("options", [])):
+                opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note)
         return out
 
     def find_furniture(self, args: dict) -> dict:
