@@ -257,6 +257,15 @@ button { cursor: pointer; }
 .tag-verdict { margin: 0; font-size: 14.5px; color: var(--ink); }
 .tag-budget { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--sale); }
 .tag-warn { margin: 4px 0 0; font-size: 13.5px; color: #8a5a00; }
+.tag-options { margin-top: 10px; border-top: 1px dashed var(--foam-2); padding-top: 8px; display: grid; gap: 6px; }
+.tag-options-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.opt {
+  display: grid; gap: 1px; text-align: left; background: var(--foam); border: 1px solid transparent; border-radius: 6px;
+  padding: 7px 10px; font-size: 13.5px; color: var(--ink-2);
+}
+.opt b { font-family: var(--display); font-weight: 700; font-size: 14px; color: var(--ink); }
+.opt:hover { border-color: var(--tape); }
+.opt.is-shown { border-color: var(--tape); background: #eaf3fc; }
 .tag-note { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-3); }
 .tag-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .tag-actions .btn { padding: 6px 11px; font-size: 13.5px; }

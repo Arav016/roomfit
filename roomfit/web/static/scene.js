@@ -20,9 +20,10 @@ const PALETTES = {
   fixed: { wood: 0xb9b6ae, fabric: 0xb9b6ae, soft: 0xd2cfc8, metal: 0x8d8a83 },
   new: { wood: 0x2f86d6, fabric: 0x4f9be0, soft: 0xd9eaf8, metal: 0x1d5f9e },
   moved: { wood: 0xe9b949, fabric: 0xefc96c, soft: 0xfbf1d3, metal: 0x8a6a12 },
+  suggested: { wood: 0x9cc6ec, fabric: 0xb7d6f2, soft: 0xe4f0fb, metal: 0x5f93c4 },
 };
 const BOOK_COLORS = [0xb85c4a, 0x4f7a8a, 0xd9a441, 0x6b8f5e, 0xf3f1ec, 0x8b6f9c];
-const WALL_H_MAX = 105;
+const NEAR_CUT = 28;  // the walls between you and the room are cut this low, dollhouse style
 const WALL_T = 10;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -424,8 +425,34 @@ export class Maquette {
       this.controls.autoRotateSpeed = .35;
     }
     this.controls.update();
+    this._cutaway();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
+  }
+
+  _cutaway() {
+    if (!this.shell || !this.W) return;
+    const c = this.camera.position, W = this.W, D = this.D;
+    const near = { south: c.z > D / 2, north: c.z < -D / 2, east: c.x > W / 2, west: c.x < -W / 2 };
+    if (this.view === "plan") for (const k in near) near[k] = false;
+    const key = JSON.stringify(near);
+    if (key === this.nearKey) return;
+    this.nearKey = key;
+    this.shell.traverse((m) => {
+      const u = m.userData;
+      if (!u.wall) return;
+      const h = u.z1 - u.z0;
+      if (!near[u.wall]) {
+        m.visible = true;
+        m.scale.y = 1;
+        m.position.y = (u.z0 + u.z1) / 2;
+        return;
+      }
+      const keep = Math.min(Math.max(NEAR_CUT - u.z0, 0), h);
+      m.visible = keep > .5 && !u.glass;
+      m.scale.y = Math.max(keep / h, .001);
+      m.position.y = u.z0 + keep / 2;
+    });
   }
 
   tween(dur, step, opts = {}) {
@@ -446,11 +473,11 @@ export class Maquette {
     this.pieces.clear();
     this.data = room;
     this.W = room.width; this.D = room.depth;
-    this.wallH = Math.min(room.height, WALL_H_MAX);
+    this.wallH = Math.min(room.height, 320);  // true ceiling height, so furniture reads at its real scale
+    this.nearKey = "";
     this.autoSpin = spin;
     this.controls.autoRotate = false;
 
-    this.tallWall = null;
     this.shell = new THREE.Group();
     this.room.add(this.shell);
     this._buildShell(room);
@@ -494,7 +521,8 @@ export class Maquette {
       east: { len: D, at: (u0, u1, z0, z1) => this._wallBox(W, W + T, u0, u1, z0, z1, "y") },
     };
     for (const [name, wall] of Object.entries(walls)) {
-      const H = this.tallWall?.name === name ? this.tallWall.h : this.wallH;
+      const H = this.wallH;
+      this._wallName = name;
       const ops = (room.openings || []).filter((o) => o.wall === name).sort((a, b) => a.offset - b.offset);
       const ext = name === "south" || name === "north" ? T : 0;  // these two walls cover the corners
       let u = -ext;
@@ -507,9 +535,13 @@ export class Maquette {
           const glass = wall.at(op.offset, op.offset + op.width, sill, top);
           glass.material = mat(C.glass, { transparent: true, opacity: .45, roughness: .1 });
           glass.castShadow = false;
+          glass.userData.glass = true;
           glass.scale.set(name === "south" || name === "north" ? 1 : .3, 1, name === "south" || name === "north" ? .3 : 1);
-        } else if (op.kind === "door" && op.swing !== 0) {
-          this._doorArc(name, op);
+          if (top < H - 1) wall.at(op.offset, op.offset + op.width, top, H);
+        } else {
+          if (op.kind === "door" && op.swing !== 0) this._doorArc(name, op);
+          const doorTop = Math.min(op.height || 205, H);
+          if (doorTop < H - 1) wall.at(op.offset, op.offset + op.width, doorTop, H);
         }
         u = Math.max(u, op.offset + op.width);
       }
@@ -517,19 +549,12 @@ export class Maquette {
     }
   }
 
-  _setTallWall(name, h) {
-    // Only the wall holding a mounted piece grows; the others stay cut down so you can see in.
-    const next = name ? { name, h } : null;
-    if (JSON.stringify(next) === JSON.stringify(this.tallWall || null)) return;
-    this.tallWall = next;
-    this.room.remove(this.shell);
-    this.shell = new THREE.Group();
-    this.room.add(this.shell);
-    this._buildShell(this.data);
-  }
-
   _wallBox(x0, x1, y0, y1, z0, z1) {
     const m = box(x1 - x0, z1 - z0, y1 - y0, C.foam);
+    m.castShadow = false;  // full-height walls would otherwise throw the whole room into shade
+    m.userData.wall = this._wallName;
+    m.userData.z0 = z0;
+    m.userData.z1 = z1;
     m.position.copy(this.P((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2));
     this.shell.add(m);
     return m;
@@ -614,7 +639,7 @@ export class Maquette {
     } else {
       // A three-quarter view from the south-east, far enough back to see the whole room.
       const dir = new THREE.Vector3(.42, 1.0, 1.25).normalize();
-      pos = dir.multiplyScalar(this._fitDistance(span * 1.7, span * 1.4));
+      pos = dir.multiplyScalar(this._fitDistance(span * 1.8, span * 1.6));
     }
     this.controls.maxPolarAngle = view === "plan" ? .05 : Math.PI / 2.15;
     this.controls.enableRotate = view !== "plan";
@@ -662,6 +687,18 @@ export class Maquette {
       this.proposalNodes.push({ restore: piece });
       delay += 450;
     }
+    // Something else you'd buy for this option (a TV stand) goes in first, in a lighter blue.
+    const extra = after.objects.find((o) => o.id === "__new_stand__");
+    if (extra) {
+      const sp = this._addPiece(extra, PALETTES.suggested, "is-new");
+      sp.label.textContent = "TV stand you'd add";
+      const g = sp.group, y0 = g.position.y;
+      g.visible = false;
+      this.tween(700, (t) => { g.visible = true; g.position.y = y0 + 260 * (1 - t); }, { delay: delay + 100, ease: ease.outBack });
+      this._tapeOutline(extra, C.tape, true, delay);
+      this.proposalNodes.push({ added: sp });
+      delay += 500;
+    }
     const n = after.objects.find((o) => o.id === "__new__");
     if (n) {
       const p = this._addPiece(n, PALETTES.new, "is-new");
@@ -671,8 +708,6 @@ export class Maquette {
       this.tween(800, (t) => { g.visible = true; g.position.y = y0 + 320 * (1 - t); }, { delay: delay + 250, ease: ease.outBack });
       const mounted = (n.z || 0) > 0 && !n.support;
       if (mounted) {
-        const wallOf = { south: "north", north: "south", east: "west", west: "east" }[n.facing];
-        this._setTallWall(wallOf, Math.min(this.data.height, Math.max(this.wallH, n.z + n.h + 25)));
         this._wallTape(p, n, delay + 150);
       } else if (!n.support) {
         this._tapeOutline(n, C.tape, false, delay + 150);
@@ -685,7 +720,7 @@ export class Maquette {
         const span = Math.max(this.W, this.D);
         const dir = new THREE.Vector3(f[0] * 1.2 + f[1] * .35, .95, f[1] * 1.2 - f[0] * .35).normalize();
         const target = new THREE.Vector3(c.x * .35, c.y, c.z * .35);
-        this.flyTo(dir.multiplyScalar(this._fitDistance(span * 1.5, span * 1.25)).add(target), target, 1100);
+        this.flyTo(dir.multiplyScalar(this._fitDistance(span * 1.65, span * 1.45)).add(target), target, 1100);
       } else if (this.view === "model") {
         // Lean the camera gently towards the new piece without losing the room.
         const c = this.P(n.x + n.w / 2, n.y + n.d / 2, 0);
@@ -712,7 +747,6 @@ export class Maquette {
       if (node.mesh) this.room.remove(node.mesh);
     }
     this.proposalNodes = [];
-    if (this.shell && this.tallWall) this._setTallWall(null);
     if (!silent && this.view === "model" && this.W) this.setView("model");
   }
 

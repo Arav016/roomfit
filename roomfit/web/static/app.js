@@ -191,7 +191,9 @@ async function placeLayout(layoutId, card) {
   const meta = await api(`/api/layouts/${layoutId}`);
   state.shown = layoutId;
   model.showProposal(meta);
-  document.querySelectorAll(".tag").forEach((t) => t.classList.toggle("is-shown", t.dataset.layout === layoutId));
+  document.querySelectorAll(".tag").forEach((t) => t.classList.toggle("is-shown",
+    t.dataset.layout === layoutId || Boolean(t.querySelector(`.opt[data-layout="${layoutId}"]`))));
+  document.querySelectorAll(".opt").forEach((o) => o.classList.toggle("is-shown", o.dataset.layout === layoutId));
   const price = card?.price != null ? `${money(card.price, card.currency)}, ` : "";
   $("proposalTitle").textContent = meta.title;
   $("proposalText").textContent = `${price}${sentence(meta.fit?.summary || "")}`;
@@ -265,6 +267,22 @@ function tagFor(card) {
   t.append(el("p", "tag-verdict", sentence(line.replace(/^Does not fit:\s*/i, ""))));
   if (v === "over") t.append(el("p", "tag-budget", sentence(card.budget.replace("OVER", "over"))));
   for (const w of fit.warnings || []) t.append(el("p", "tag-warn", sentence(w)));
+  const others = (fit.options || []).filter((o) => o.layout_id);
+  if (others.length) {
+    // Other sensible ways to place it, e.g. a TV on furniture or on a stand you'd add
+    const box = el("div", "tag-options");
+    box.append(el("p", "tag-options-title", "Other ways to place it"));
+    for (const o of others) {
+      const b = el("button", "opt");
+      b.type = "button";
+      b.dataset.layout = o.layout_id;
+      b.append(el("b", null, o.label || "Another spot"),
+               el("span", null, sentence((o.summary || "").replace(/^Fits\s+/, ""))));
+      b.addEventListener("click", () => placeLayout(o.layout_id, card));
+      box.append(b);
+    }
+    t.append(box);
+  }
   const actions = el("div", "tag-actions");
   if (fit.layout_id) {
     const b = el("button", "btn btn-tape", "Show in room");
