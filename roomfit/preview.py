@@ -224,11 +224,13 @@ def paint(frame: Path, item: dict, where_in_photo: str, size_reference: str,
         f"Put it here: {where_in_photo}. "
         f"Make it the right size for the room: {size_reference}. "
         "It must look like it's really there: same camera angle and lens, same lighting, colour and shadows, "
-        "standing on the floor or the furniture properly. Keep everything else in the photo exactly as it is; "
-        "don't move, remove or restyle anything else, and don't add anything else."
+        "standing on the floor or the furniture properly. The new item is the only change: every other object, "
+        "shelf, wall and surface stays exactly as it is in this photo. Don't move, remove or restyle anything, and "
+        "don't add anything else, not even small objects."
         + (" The next image shows the product: match its shape, colour and material." if product_jpeg else "")
-        + (" The last image shows this same item already placed in this room, seen from another angle: it must be "
-           "exactly the same item, the same shape, colour, material and size." if same_as else ""))
+        + (" The last image shows this same item already placed in this room, seen from another angle. Use it only "
+           "to make the item look exactly the same (shape, colour, material, size). Ignore everything else in it: "
+           "the rest of the room comes only from the first photo." if same_as else ""))
     content = [{"type": "text", "text": prompt},
                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_b64(_jpeg(photo, 1280))}"}}]
     for extra in (product_jpeg, same_as):
