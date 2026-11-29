@@ -21,7 +21,8 @@ MAX_CONTINUATIONS = 3
 # Cost caps: each search is $0.01 and every fetched page is billed as input tokens.
 SEARCH_USES = 8
 FETCH_USES = 8
-MAX_PAGE_TOKENS = 12000
+MAX_PAGE_TOKENS = 7000
+RESOLVER_MODEL = "claude-haiku-5-5"  # finding a product page by model number is easy work
 
 REPORT_TOOL = {
     "name": "report_products",
@@ -105,12 +106,12 @@ def resolve_listing_links(products: list[Product], max_items: int = 4) -> int:
 {lines}
 
 Only use URLs that appear in your search results, exactly as they appear. Skip any product you can't find. Then call report_links once."""
-    model = model_for("search")
-    search = web_tools(model, len(todo) + 1, 0, MAX_PAGE_TOKENS)[0] | {"allowed_domains": domains}
+    search = web_tools(RESOLVER_MODEL, len(todo) + 1, 0, MAX_PAGE_TOKENS)[0] | {"allowed_domains": domains}
     messages: list[dict] = [{"role": "user", "content": prompt}]
     found = 0
     for _ in range(3):
-        msg = create_message("search", max_tokens=4000, tools=[search, LINKS_TOOL], tool_choice={"type": "auto"},
+        msg = create_message("search", model=RESOLVER_MODEL, max_tokens=4000, tools=[search, LINKS_TOOL],
+                             tool_choice={"type": "auto"},
                              messages=messages, output_config={"effort": "low"})
         ensure_not_refused(msg)
         call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
@@ -132,7 +133,7 @@ Only use URLs that appear in your search results, exactly as they appear. Skip a
 
 
 SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide whether a product physically fits in their room based on the dimensions you report, so:
-- Only report dimensions you actually read for that exact product: on its product page, its spec sheet, or a search-result snippet from the retailer's own listing (dims_source "listing"). Never guess or use "typical" sizes. If you can't find them, use null and dims_source "unknown".
+- Only report dimensions you actually read for that exact product (dims_source "listing"): on its product page, a search-result snippet from the retailer's listing, or the manufacturer's spec page for the exact same model number. Many retailers hide TV and electronics dimensions, but the maker's spec page lists them, so search "<model number> dimensions" when the listing has none. Never guess or use "typical" sizes. If you can't find them, use null and dims_source "unknown".
 - Report the overall assembled dimensions (including arms, legs and headboards), in the unit the page uses.
 - Report the price you actually saw. If a sale price and an original price are both shown, give both.
 - Link each product to its own page: the page for that exact item, such as walmart.com/ip/..., amazon.com/dp/..., target.com/p/..., bestbuy.com/site/....p, or a wayfair /pdp/ page. A search, category, brand or "deals" page is not a product page. Use product page URLs exactly as they appear in your search results. If you only have a listing page for an item, give it and set url_kind "listing".
