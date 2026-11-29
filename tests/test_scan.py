@@ -95,3 +95,61 @@ def test_multi_room_video_is_flagged_not_merged(tmp_path, monkeypatch):
     assert room_id and job["state"] == "done"
     assert "more than one space" in job["warning"] and "kitchen" in job["warning"]
     assert "scan each room separately" in store.load_room(room_id).notes
+
+
+def test_scan_drafts_then_checks_against_its_own_plan(monkeypatch):
+    from roomfit.scan.frames import Frame
+    calls = []
+    fixed = dict(SCAN_JSON, width_cm=360)  # the check pass corrects the width
+
+    def fake_create(*a, **kwargs):
+        calls.append(kwargs)
+        out = SCAN_JSON if len(calls) == 1 else fixed
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(out))])
+
+    monkeypatch.setattr(reconstruct, "create_message", fake_create)
+    ok, jpg = cv2.imencode(".jpg", np.full((40, 40, 3), 128, np.uint8))
+    frames = [Frame(i, i / 30, 1.0, jpg.tobytes()) for i in range(3)]
+    room, _ = reconstruct.reconstruct_room(frames)
+    assert len(calls) == 2 and room.width == 360
+    first, check = calls[1]["messages"][0], calls[1]["messages"][2]
+    assert first["content"][5]["cache_control"] == {"type": "ephemeral"}  # frames cached for the check
+    assert check["content"][0]["source"]["media_type"] == "image/png"  # the drawn draft plan
+
+
+def test_failed_check_keeps_the_draft(monkeypatch):
+    from roomfit.scan.frames import Frame
+    calls = []
+
+    def fake_create(*a, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("network blip")
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(SCAN_JSON))])
+
+    monkeypatch.setattr(reconstruct, "create_message", fake_create)
+    ok, jpg = cv2.imencode(".jpg", np.full((40, 40, 3), 128, np.uint8))
+    room, _ = reconstruct.reconstruct_room([Frame(0, 0, 1.0, jpg.tobytes())])
+    assert room.width == 340
+
+
+def test_structure_is_fixed_and_wall_items_are_raised():
+    data = dict(SCAN_JSON, objects=SCAN_JSON["objects"] + [
+        {"name": "Alcove wall", "category": "partition", "x_cm": 0, "y_cm": 300, "size_x_cm": 10, "size_y_cm": 110,
+         "height_cm": 255, "z_cm": 0, "facing": "none", "movable": True, "confidence": 0.7},
+        {"name": "TV", "category": "television", "x_cm": 100, "y_cm": 404, "size_x_cm": 110, "size_y_cm": 6,
+         "height_cm": 65, "z_cm": 120, "facing": "south", "movable": True, "confidence": 0.7},
+    ])
+    room = reconstruct.room_from_scan(data)
+    wall = room.find("alcove wall")
+    assert wall.category == "structure" and wall.movable is False
+    assert room.find("tv").z == 120
+
+
+def test_frame_count_follows_video_length(tmp_path):
+    from roomfit.scan.frames import target_frame_count
+    assert target_frame_count(10) == 12 and target_frame_count(60) == 22 and target_frame_count(300) == 36
+    p = tmp_path / "room.mp4"
+    _video(p, frames=90)
+    frames = extract_keyframes(p)  # 3 s of video: the minimum, capped by what's there
+    assert 1 <= len(frames) <= 12 and len({f.index for f in frames}) == len(frames)

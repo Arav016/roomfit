@@ -38,7 +38,7 @@ TV_SURFACES = {"tv_stand": 100, "media_console": 100, "sideboard": 80, "dresser"
                "cabinet": 65, "console_table": 60, "desk": 45}
 
 # Things that are part of the building, never "move this".
-FIXED_CATEGORIES = {"radiator", "closet", "built_in", "column", "fireplace", "sink", "toilet", "bathtub"}
+FIXED_CATEGORIES = {"radiator", "closet", "built_in", "column", "fireplace", "sink", "toilet", "bathtub", "structure"}
 
 
 def new_id(prefix: str) -> str:
@@ -57,6 +57,8 @@ def normalize_category(raw: str) -> str:
         "computer_desk": "desk", "writing_desk": "desk",
         "television": "tv", "smart_tv": "tv", "tv_set": "tv", "flat_screen_tv": "tv", "led_tv": "tv",
         "oled_tv": "tv", "4k_tv": "tv", "monitor_tv": "tv", "wall_mirror": "mirror", "floating_shelves": "floating_shelf",
+        "partition": "structure", "partition_wall": "structure", "half_wall": "structure", "pillar": "structure",
+        "column": "structure", "wall": "structure", "wall_section": "structure", "alcove": "structure",
     }
     return aliases.get(c, c)
 

@@ -224,6 +224,24 @@ const BUILDERS = {
     g.add(at(box(a - 8, h - 8, .5, p.soft), 0, h / 2, -d / 2 + 2.8));
     return g;
   },
+  ottoman(a, d, h, p) {
+    const g = new THREE.Group();
+    if (Math.abs(a - d) < Math.min(a, d) * .2) {
+      const r = Math.min(a, d) / 2;
+      g.add(at(cyl(r, r * .96, h - 4, p.fabric, 32), 0, (h - 4) / 2, 0));
+      g.add(at(cyl(r * .97, r * .97, 4, p.soft, 32), 0, h - 2, 0));
+    } else {
+      g.add(at(rbox(a, h - 4, d, p.fabric, 5), 0, (h - 4) / 2, 0));
+      g.add(at(rbox(a - 2, 4, d - 2, p.soft, 2), 0, h - 2, 0));
+    }
+    return g;
+  },
+  structure(a, d, h) {
+    // Part of the building (alcove walls, partitions, pillars): foam board like the walls.
+    const g = new THREE.Group();
+    g.add(at(box(a, h, d, C.foam), 0, h / 2, 0));
+    return g;
+  },
   generic(a, d, h, p) {
     const g = new THREE.Group();
     g.add(at(rbox(a, h, d, p.fabric, 3), 0, h / 2, 0));
@@ -239,7 +257,8 @@ const CATEGORY = {
   bookshelf: "bookshelf", shelf: "bookshelf", bookcase: "bookshelf", radiator: "radiator", plant: "plant",
   lamp: "lamp", floor_lamp: "lamp", basket: "basket", bin: "basket", laundry_basket: "basket", hamper: "basket",
   tv: "tv", television: "tv", mirror: "mirror", wall_art: "frame", painting: "frame", clock: "frame",
-  wall_shelf: "frame", floating_shelf: "frame",
+  wall_shelf: "frame", floating_shelf: "frame", structure: "structure", built_in: "structure", column: "structure",
+  ottoman: "ottoman", pouf: "ottoman", whiteboard: "frame",
 };
 
 function buildPiece(obj, palette) {

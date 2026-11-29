@@ -1,8 +1,13 @@
 """Turn keyframes into a room model with Claude's vision.
 
-The model gets the frames in order, and returns a structured top-down plan:
-room size, doors and windows, and each piece of furniture as a box. Scale
-comes from objects of known size (doors, beds, outlets, ceiling height),
+Two passes over the same frames:
+  1. Draft: the model logs what each frame shows (which wall, tilted or overhead),
+     then returns a structured top-down plan: room size, doors and windows, and
+     each piece of furniture as a box.
+  2. Check: the draft is drawn as a floor plan and shown back next to the frames,
+     and the model corrects positions, sizes and anything it missed.
+The frames are prompt-cached, so the second pass costs little extra.
+Scale comes from objects of known size (doors, beds, outlets, ceiling height),
 plus any measurement the user gives.
 """
 
@@ -12,7 +17,9 @@ import base64
 import json
 import logging
 
+from ..budget import BudgetExceeded
 from ..llm import create_message, ensure_not_refused, text_of
+from ..render import render_room
 from ..room import Opening, Room, RoomObject
 from .frames import Frame
 
@@ -23,9 +30,27 @@ WALL_ENUM = ["north", "south", "east", "west"]
 ROOM_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["room_name", "width_cm", "depth_cm", "height_cm", "scale_reasoning", "uncertainty_cm",
-                 "openings", "objects", "coverage_gaps", "notes", "single_room", "other_spaces"],
+    "required": ["frame_log", "layout_reasoning", "room_name", "width_cm", "depth_cm", "height_cm",
+                 "scale_reasoning", "uncertainty_cm", "openings", "objects", "coverage_gaps", "notes",
+                 "single_room", "other_spaces"],
     "properties": {
+        "frame_log": {
+            "type": "array",
+            "description": "one short entry per frame, in order, written before the plan",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["frame", "camera_faces", "view", "sees"],
+                "properties": {
+                    "frame": {"type": "integer"},
+                    "camera_faces": {"type": "string", "enum": WALL_ENUM + ["unclear"]},
+                    "view": {"type": "string", "enum": ["level", "tilted", "sideways", "looking_down", "close_up"]},
+                    "sees": {"type": "string", "description": "a few words: the main things in view and where"},
+                },
+            },
+        },
+        "layout_reasoning": {"type": "string",
+                             "description": "how the frames fit together: what is along each wall and in the middle"},
         "room_name": {"type": "string"},
         "width_cm": {"type": "number", "description": "west-to-east interior size"},
         "depth_cm": {"type": "number", "description": "south-to-north interior size"},
@@ -54,8 +79,8 @@ ROOM_SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["name", "category", "x_cm", "y_cm", "size_x_cm", "size_y_cm", "height_cm", "facing",
-                             "movable", "confidence"],
+                "required": ["name", "category", "x_cm", "y_cm", "size_x_cm", "size_y_cm", "height_cm", "z_cm",
+                             "facing", "movable", "confidence"],
                 "properties": {
                     "name": {"type": "string"},
                     "category": {"type": "string"},
@@ -64,6 +89,7 @@ ROOM_SCHEMA = {
                     "size_x_cm": {"type": "number"},
                     "size_y_cm": {"type": "number"},
                     "height_cm": {"type": "number"},
+                    "z_cm": {"type": "number", "description": "bottom edge above the floor; 0 unless wall-mounted"},
                     "facing": {"type": "string", "enum": WALL_ENUM + ["none"]},
                     "movable": {"type": "boolean"},
                     "confidence": {"type": "number"},
@@ -79,30 +105,38 @@ ROOM_SCHEMA = {
 
 SYSTEM = """You are a careful interior surveyor. You turn a phone walk-through of a room into an accurate top-down floor plan that a furniture-fitting program will rely on. Mistakes mean someone buys a sofa that doesn't fit, so precision and honesty about uncertainty matter more than completeness."""
 
-INSTRUCTIONS = """These {n} frames are in order from a video walking around one room.
+INSTRUCTIONS = """These {n} frames are in order from a phone video walking around one room.
 
-Build the floor plan in centimetres with this convention:
+First fill frame_log: for every frame, which wall the camera faces, how it was held, and what it shows. People film casually: the phone is often tilted, turned sideways, raised overhead or pointed down. Mentally rotate those frames so the floor is down before reading them. Frames looking down from above are the best evidence for where things are relative to each other, so lean on them. Close-ups say what an object is, not where it is. Then, in layout_reasoning, connect the frames: follow the walk around the room, and say what stands along each wall and in the middle and what is next to what. Use the same object in several frames to tie views together.
+
+Then build the floor plan in centimetres with this convention:
 - The wall the camera faces in FRAME 1 is NORTH. East is to its right, south behind the camera, west to its left.
 - Origin is the south-west interior corner. x grows east (0 to width_cm), y grows north (0 to depth_cm).
-- Openings: `offset_cm` is measured along the wall from its low end (from x=0 for north/south walls, from y=0 for east/west walls) to the opening's near edge. Use sill_cm 0 for doors.
-- Objects: axis-aligned footprint boxes. x_cm/y_cm are the west and south edges; size_x_cm/size_y_cm are the extents along x and y. `facing` is the compass direction the usable front faces (a desk against the north wall faces south; drawers face out). Use "none" for things with no front (rugs, round tables, plants).
-- Furniture against a wall should touch that wall exactly (e.g. y_cm + size_y_cm == depth_cm for the north wall). Footprints must not overlap and must stay inside the room.
-- movable=false for built-ins, radiators, fixed closets, sinks and anything attached to the building.
-- Include everything that takes floor space: beds, desks, chairs, shelves, dressers, plants, bins, floor lamps, rugs (as category "rug", height 1). Skip small items on top of furniture.
+- Openings: `offset_cm` is measured along the wall from its low end (from x=0 for north/south walls, from y=0 for east/west walls) to the opening's near edge. Use sill_cm 0 for doors. Glass walls count as windows.
+- Objects: axis-aligned footprint boxes. x_cm/y_cm are the west and south edges; size_x_cm/size_y_cm are the extents along x and y. `facing` is the compass direction the usable front faces (a desk against the north wall faces south; a sofa faces where you look when sitting on it). Use "none" for things with no front (round tables, ottomans, plants).
+- Furniture against a wall should touch that wall exactly (e.g. y_cm + size_y_cm == depth_cm for the north wall). Footprints must not overlap and must stay inside the room. Keep the real gaps between pieces: walkways matter.
+- movable=false for built-ins, radiators, fixed closets, sinks, booths fixed to the floor and anything attached to the building.
+- Include everything that takes floor space: beds, sofas, desks, tables, chairs and stools (each one), shelves, dressers, ottomans, plants, bins, floor lamps, rugs (as category "rug", height 1). Skip small items on top of furniture.
+- Wall-mounted things (TVs, mirrors, shelves, whiteboards): include them against their wall with a shallow size (5-10 cm deep) and z_cm = height of their bottom edge. They don't take floor space. Everything else has z_cm 0.
 
-Getting scale right is the most important part. Anchor on objects with standard sizes and cross-check several:
-interior doors ~80-90 cm wide and ~203-210 cm tall; door handles ~95 cm high; ceilings usually 240-275 cm; outlets ~30 cm and light switches ~120 cm high; twin bed 97x191, full 137x191, queen 152x203, king 193x203; desks ~75 cm high; dining chairs seat ~45 cm; standard floor tiles 30-60 cm; kitchen counters 90 cm.
-Explain your anchors in scale_reasoning, and give an honest uncertainty_cm (typically 10-30).
+Not every space is a plain box. Lounges, studios and open-plan rooms have alcoves, nooks, partitions, pillars and booths. Model the rectangle that bounds the usable floor, then fill every part of it that you can't walk on or place furniture in (alcove side walls, partition walls, pillars, a missing corner of an L-shaped room) with category "structure" boxes: movable=false, full ceiling height for walls and pillars, the real height for half-walls. A built-in nook with a desk is a "desk" (movable=false) between two "structure" walls.
+
+Getting scale right matters most. Anchor on objects with standard sizes and cross-check several:
+interior doors ~80-90 cm wide and ~203-210 cm tall; door handles ~95 cm high; ceilings usually 240-275 cm; outlets ~30 cm and light switches ~120 cm high; twin bed 97x191, full 137x191, queen 152x203, king 193x203; desks ~75 cm high; dining chairs seat ~45 cm and bar stools ~65-75 cm; sofa seats ~45 cm high and ~85-95 cm deep, ~70 cm per seat cushion; carpet tiles are usually 50x50 cm or 25x100 cm planks, floor tiles 30-60 cm; ceiling tiles 60 cm; kitchen counters 90 cm.
+Count repeating units (floor tiles, ceiling tiles, seat cushions, window panes) along each wall to get its length. Explain your anchors in scale_reasoning, and give an honest uncertainty_cm (typically 10-40).
 If parts of the room were not visible, say which in coverage_gaps and make a conservative guess (assume a wall there, not open floor).
 If the video moves through more than one room or floor (walking through a doorway into another room, up stairs, a hallway), set single_room to false, list the other spaces in other_spaces, and model ONLY the room that appears in most frames. Never merge several rooms into one plan.
 {user_hint}
 Return only the JSON."""
 
+CHECK = """Here is your draft plan drawn from above: north is up, x grows to the right (east), y grows up (north). Furniture is labelled by name.
 
-def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None = None) -> tuple[Room, str | None]:
-    """Returns the room, and a warning if the video covered more than one room or floor."""
-    if not frames:
-        raise ValueError("no frames to reconstruct from")
+Check it against the frames, piece by piece. For each object, find the frames that show it and confirm which wall it is against, what it stands next to, which way it faces, and that its size matches the things around it. Check the room's proportions against the counted floor tiles and the door. Look for anything that takes floor space but is missing, any duplicates (the same piece seen from two angles counted twice), and alcoves or partitions that should be "structure".
+
+Return the complete corrected plan in the same format, with an updated frame_log and layout_reasoning. If the draft is right, return it unchanged."""
+
+
+def _frame_content(frames: list[Frame]) -> list[dict]:
     content: list[dict] = []
     for i, f in enumerate(frames, start=1):
         content.append({"type": "text", "text": f"Frame {i} (t={f.t_sec:.1f}s)"})
@@ -110,21 +144,49 @@ def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None 
             "type": "image",
             "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.standard_b64encode(f.jpeg).decode()},
         })
+    # Cache the frames: the check pass sends the same prefix again.
+    content[-1]["cache_control"] = {"type": "ephemeral"}
+    return content
+
+
+def _ask(messages: list[dict]):
+    msg = create_message(
+        "scan",
+        max_tokens=20000,
+        system=SYSTEM,
+        messages=messages,
+        output_config={"effort": "high", "format": {"type": "json_schema", "schema": ROOM_SCHEMA}},
+    )
+    ensure_not_refused(msg)
+    return json.loads(text_of(msg)), msg
+
+
+def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None = None,
+                     check: bool = True) -> tuple[Room, str | None]:
+    """Returns the room, and a warning if the video covered more than one room or floor."""
+    if not frames:
+        raise ValueError("no frames to reconstruct from")
     hint = ""
     if user_hint.strip():
         hint = (f"\nThe owner says: \"{user_hint.strip()}\". Treat concrete measurements in it as ground truth "
                 f"and scale everything else to match.")
-    content.append({"type": "text", "text": INSTRUCTIONS.format(n=len(frames), user_hint=hint)})
+    first = {"role": "user", "content": _frame_content(frames) + [
+        {"type": "text", "text": INSTRUCTIONS.format(n=len(frames), user_hint=hint)}]}
+    data, msg = _ask([first])
 
-    msg = create_message(
-        "scan",
-        max_tokens=16000,
-        system=SYSTEM,
-        messages=[{"role": "user", "content": content}],
-        output_config={"effort": "high", "format": {"type": "json_schema", "schema": ROOM_SCHEMA}},
-    )
-    ensure_not_refused(msg)
-    data = json.loads(text_of(msg))
+    if check:
+        try:
+            draft = room_from_scan(data, name=name)
+            plan = base64.standard_b64encode(render_room(draft)).decode()
+            data, _ = _ask([first, {"role": "assistant", "content": msg.content}, {"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": plan}},
+                {"type": "text", "text": CHECK},
+            ]}])
+        except BudgetExceeded:
+            raise
+        except Exception as exc:  # the draft is still a usable plan; never lose it over the check
+            log.warning("scan check pass failed, keeping the draft: %s", exc)
+
     warning = None
     if data.get("single_room") is False:
         others = (data.get("other_spaces") or "other rooms").strip()
@@ -168,6 +230,7 @@ def room_from_scan(data: dict, name: str | None = None) -> Room:
                 x=float(ob["x_cm"]), y=float(ob["y_cm"]),
                 w=max(float(ob["size_x_cm"]), 5.0), d=max(float(ob["size_y_cm"]), 5.0),
                 h=max(float(ob["height_cm"]), 1.0),
+                z=max(float(ob.get("z_cm") or 0), 0.0),
                 facing=None if ob.get("facing") in (None, "none") else ob["facing"],
                 movable=bool(ob.get("movable", True)),
                 confidence=min(max(float(ob.get("confidence", 0.6)), 0.0), 1.0),

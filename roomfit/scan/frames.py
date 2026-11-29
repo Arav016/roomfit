@@ -34,58 +34,136 @@ def _encode(img: np.ndarray, max_side: int, quality: int) -> bytes:
     return buf.tobytes()
 
 
-def extract_keyframes(video_path: Path, count: int = 16, max_side: int = 1280, quality: int = 82) -> list[Frame]:
-    """Split the video into ``count`` equal segments and take the sharpest frame in each.
+# How many frames to send: about one per this many seconds of video, within limits.
+SECONDS_PER_FRAME = 2.8
+MIN_FRAMES, MAX_FRAMES = 12, 36
+CANDIDATES_PER_SECOND = 4
+MAX_CANDIDATES = 900
 
-    Equal segments keep coverage of the whole walk-around, and choosing the
-    sharpest frame avoids motion blur from panning.
+
+@dataclass
+class _Candidate:
+    index: int
+    sharpness: float
+    structure: float
+    desc: np.ndarray
+    quality: float = 0.0
+
+
+def _describe(img: np.ndarray) -> tuple[float, float, np.ndarray]:
+    """Sharpness, how much room structure is in view, and a small fingerprint for similarity."""
+    h, w = img.shape[:2]
+    scale = 320 / max(h, w)
+    small = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    sharp = _sharpness(gray)
+    # Edges spread over the frame mean walls, corners and furniture; a close-up of one
+    # surface (a tabletop, a cushion) has few edges, or all of them in one patch.
+    edges = cv2.Canny(gray, 60, 160) > 0
+    cells = [c.mean() for row in np.array_split(edges, 4, axis=0) for c in np.array_split(row, 4, axis=1)]
+    structure = float(np.mean(cells)) * (sum(c > 0.02 for c in cells) / 16)
+    thumb = cv2.resize(gray, (24, 24), interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+    thumb -= thumb.mean()
+    thumb /= np.linalg.norm(thumb) + 1e-6
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, [12, 6], [0, 180, 0, 256]).ravel()
+    hist /= hist.sum() + 1e-6
+    return sharp, structure, np.concatenate([thumb, np.sqrt(hist)])
+
+
+def _distance(a: np.ndarray, b: np.ndarray) -> float:
+    """0 for the same view, about 1 for unrelated views."""
+    n = 24 * 24
+    shape = (1 - float(a[:n] @ b[:n])) / 2
+    colour = 1 - float(np.clip(a[n:] @ b[n:], 0, 1))  # Hellinger affinity of the colour histograms
+    return 0.5 * shape + 0.5 * min(colour * 2, 1.0)
+
+
+def _ranks(values: list[float]) -> np.ndarray:
+    order = np.argsort(np.argsort(values))
+    return order / max(len(values) - 1, 1)
+
+
+def target_frame_count(duration_s: float) -> int:
+    return int(min(MAX_FRAMES, max(MIN_FRAMES, np.ceil(duration_s / SECONDS_PER_FRAME))))
+
+
+def extract_keyframes(video_path: Path, count: int | None = None, max_side: int = 1280,
+                      quality: int = 85) -> list[Frame]:
+    """Pick frames that together show as much of the room as possible.
+
+    Candidates are sampled a few times a second and scored on sharpness and on how
+    much room structure they show. The video is split into equal stretches so the
+    whole walk-through is covered; in each stretch the pick favours a good frame
+    that shows something the earlier picks didn't. Near-duplicates (standing still)
+    are then swapped for the most different frames left over.
     """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError("Could not open the video. Try MP4 or MOV.")
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    step = max(1, round(fps / CANDIDATES_PER_SECOND))
+    if total > 0:
+        step = max(step, int(np.ceil(total / MAX_CANDIDATES)))
 
-    if total <= 0:
-        # Some containers don't report a frame count, so read everything once.
-        frames = []
-        while True:
-            ok, img = cap.read()
-            if not ok:
-                break
-            frames.append(img)
+    cands: list[_Candidate] = []
+    i = 0
+    while True:
+        if not cap.grab():
+            break
+        if i % step == 0:
+            ok, img = cap.retrieve()
+            if ok and img is not None:
+                sharp, structure, desc = _describe(img)
+                cands.append(_Candidate(i, sharp, structure, desc))
+        i += 1
+    total = i
+    if not cands:
         cap.release()
-        total = len(frames)
-        if total == 0:
-            raise ValueError("The video has no readable frames.")
-        get = lambda i: frames[i]  # noqa: E731
-    else:
-        def get(i: int):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, i)
-            ok, img = cap.read()
-            return img if ok else None
+        raise ValueError("The video has no readable frames.")
 
-    count = max(1, min(count, total))
-    per_segment = 4  # candidates examined per segment
+    n = min(count or target_frame_count(total / fps), len(cands))
+    sharp_r, struct_r = _ranks([c.sharpness for c in cands]), _ranks([c.structure for c in cands])
+    for c, sr, tr in zip(cands, sharp_r, struct_r):
+        c.quality = 0.55 * sr + 0.45 * tr
+        if sr < 0.15:  # the blurriest frames lose to anything else in their stretch
+            c.quality -= 1.0
+
+    picked: list[_Candidate] = []
+    for seg in range(n):
+        lo, hi = seg * len(cands) // n, max((seg + 1) * len(cands) // n, seg * len(cands) // n + 1)
+        best, best_score = None, -9.0
+        for c in cands[lo:hi]:
+            novelty = min((_distance(c.desc, p.desc) for p in picked), default=1.0)
+            score = c.quality + 0.8 * min(novelty / 0.35, 1.0)
+            if score > best_score:
+                best, best_score = c, score
+        picked.append(best)
+
+    # Standing still gives near-identical picks: swap those for the most different leftovers.
+    min_gap = max(1, len(cands) // (n * 3))
+    for k in range(1, len(picked)):
+        if _distance(picked[k].desc, picked[k - 1].desc) >= 0.10:
+            continue
+        others = [p for j, p in enumerate(picked) if j != k]
+        taken = {p.index for p in picked}
+        pool = [c for c in cands if c.index not in taken and c.quality > 0
+                and all(abs(cands.index(c) - cands.index(p)) >= min_gap for p in others)]
+        if not pool:
+            continue
+        repl = max(pool, key=lambda c: min(_distance(c.desc, p.desc) for p in others) + 0.3 * c.quality)
+        if min(_distance(repl.desc, p.desc) for p in others) > 0.18:
+            picked[k] = repl
+    picked.sort(key=lambda c: c.index)
+
     out: list[Frame] = []
-    for seg in range(count):
-        start = int(seg * total / count)
-        end = max(int((seg + 1) * total / count), start + 1)
-        best: tuple[float, int, np.ndarray] | None = None
-        for k in range(per_segment):
-            idx = min(start + int(k * (end - start) / per_segment), total - 1)
-            img = get(idx)
-            if img is None:
-                continue
-            small = cv2.resize(img, (320, int(320 * img.shape[0] / img.shape[1])))
-            s = _sharpness(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-            if best is None or s > best[0]:
-                best = (s, idx, img)
-        if best is not None:
-            s, idx, img = best
-            out.append(Frame(idx, idx / fps, s, _encode(img, max_side, quality)))
-    if isinstance(cap, cv2.VideoCapture):
-        cap.release()
+    for c in picked:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, c.index)
+        ok, img = cap.read()
+        if ok and img is not None:
+            out.append(Frame(c.index, c.index / fps, c.sharpness, _encode(img, max_side, quality)))
+    cap.release()
     if not out:
         raise ValueError("Could not read any frames from the video.")
     return out
