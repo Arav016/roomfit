@@ -65,19 +65,80 @@ const withToken = (url) => (state.token ? `${url}${url.includes("?") ? "&" : "?"
 
 async function loadRooms(selectId, { intro = false } = {}) {
   state.rooms = await api("/api/rooms");
-  const sel = $("roomSelect");
-  sel.innerHTML = "";
-  for (const r of state.rooms) {
-    const o = document.createElement("option");
-    o.value = r.id;
-    o.textContent = r.shared ? `${r.name} (shared sample)` : r.name;
-    sel.appendChild(o);
-  }
   const id = selectId || state.room?.id;
   if (!id) return showHero();
-  sel.value = id;
   await showRoom(id, { intro });
 }
+
+// ---- room picker: a listbox styled like the rest of the workbench
+const metres = (r) => `${(r.width / 100).toFixed(2)} x ${(r.depth / 100).toFixed(2)} m`;
+
+function renderRoomMenu() {
+  const box = $("roomOptions");
+  box.innerHTML = "";
+  const mine = state.rooms.filter((r) => !r.shared), shared = state.rooms.filter((r) => r.shared);
+  const section = (title, list, note) => {
+    if (!list.length) return;
+    box.append(el("h6", null, title));
+    for (const r of list) {
+      const o = el("div", "room-option");
+      o.setAttribute("role", "option");
+      o.id = `room-opt-${r.id}`;
+      o.dataset.id = r.id;
+      o.setAttribute("aria-selected", String(r.id === state.room?.id));
+      o.append(el("b", null, r.name), el("span", "dims", metres(r)), el("small", null, note(r)));
+      o.addEventListener("click", () => pickRoom(r.id));
+      box.append(o);
+    }
+  };
+  section("Your rooms", mine, (r) => `${r.objects} pieces. Only you can see it.`);
+  section("Shared", shared, () => "Sample room everyone can try");
+}
+
+function openRoomMenu() {
+  renderRoomMenu();
+  $("roomMenu").hidden = false;
+  $("roomButton").setAttribute("aria-expanded", "true");
+  const current = document.querySelector('.room-option[aria-selected="true"]') || document.querySelector(".room-option");
+  setActive(current);
+  $("roomOptions").focus();
+}
+
+function closeRoomMenu(refocus = true) {
+  if ($("roomMenu").hidden) return;
+  $("roomMenu").hidden = true;
+  $("roomButton").setAttribute("aria-expanded", "false");
+  if (refocus) $("roomButton").focus();
+}
+
+function setActive(node) {
+  document.querySelectorAll(".room-option.active").forEach((n) => n.classList.remove("active"));
+  if (!node) return;
+  node.classList.add("active");
+  $("roomOptions").setAttribute("aria-activedescendant", node.id);
+  node.scrollIntoView({ block: "nearest" });
+}
+
+async function pickRoom(id) {
+  closeRoomMenu();
+  if (id !== state.room?.id) await showRoom(id, { intro: true });
+}
+
+$("roomButton").addEventListener("click", () => ($("roomMenu").hidden ? openRoomMenu() : closeRoomMenu()));
+$("roomOptions").addEventListener("keydown", (e) => {
+  const opts = [...document.querySelectorAll(".room-option")];
+  const i = opts.indexOf(document.querySelector(".room-option.active"));
+  if (e.key === "ArrowDown") { e.preventDefault(); setActive(opts[Math.min(i + 1, opts.length - 1)]); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); setActive(opts[Math.max(i - 1, 0)]); }
+  else if (e.key === "Home") { e.preventDefault(); setActive(opts[0]); }
+  else if (e.key === "End") { e.preventDefault(); setActive(opts[opts.length - 1]); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (opts[i]) pickRoom(opts[i].dataset.id); }
+  else if (e.key === "Escape" || e.key === "Tab") { closeRoomMenu(e.key === "Escape"); }
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!$("roomSwitch").contains(e.target)) closeRoomMenu(false);
+});
+$("menuScan").addEventListener("click", () => { closeRoomMenu(false); openScan(); });
 
 async function showRoom(id, { intro = false, activate = true } = {}) {
   const room = await api(`/api/rooms/${id}`);
@@ -90,6 +151,7 @@ async function showRoom(id, { intro = false, activate = true } = {}) {
   closeProposal(true);
   model.setRoom(room, { intro });
   $("ticketName").textContent = room.name;
+  $("roomButtonLabel").textContent = room.name;
   $("ticketDims").textContent = `${(room.width / 100).toFixed(2)} x ${(room.depth / 100).toFixed(2)} m`;
   const fixed = room.objects.filter((o) => !o.movable).length;
   $("ticketMeta").textContent =
@@ -112,7 +174,6 @@ async function showHero() {
   } catch { /* the headline still works without the backdrop */ }
 }
 
-$("roomSelect").addEventListener("change", (e) => showRoom(e.target.value, { intro: true }));
 document.querySelectorAll(".views button").forEach((b) => b.addEventListener("click", () => {
   document.querySelectorAll(".views button").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
   model.setView(b.dataset.view);
@@ -320,7 +381,7 @@ $("agentHandle").addEventListener("click", () => {
 // ------------------------------------------------------------------ scanning
 
 const dialog = $("scanDialog");
-const openScan = () => { resetScan(); dialog.showModal(); };
+function openScan() { resetScan(); dialog.showModal(); }
 $("heroScan").addEventListener("click", openScan);
 $("ticketScan").addEventListener("click", openScan);
 $("scanClose").addEventListener("click", () => dialog.close());

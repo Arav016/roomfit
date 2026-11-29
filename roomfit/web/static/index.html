@@ -32,10 +32,17 @@
       <span class="wordmark-tape" aria-hidden="true"></span>RoomFit
     </a>
     <div class="bar-room" id="barRoom" hidden>
-      <label class="room-switch">
-        <span class="sr-only">Room</span>
-        <select id="roomSelect"></select>
-      </label>
+      <div class="room-switch" id="roomSwitch">
+        <button class="room-button" id="roomButton" type="button" aria-haspopup="listbox" aria-expanded="false"
+                aria-controls="roomMenu">
+          <span class="sr-only">Room: </span><span id="roomButtonLabel">Room</span>
+          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1l5 5 5-5" stroke="currentColor" stroke-width="1.7" fill="none"/></svg>
+        </button>
+        <div class="room-menu" id="roomMenu" hidden>
+          <div id="roomOptions" role="listbox" aria-label="Rooms" tabindex="-1"></div>
+          <button class="room-menu-scan" id="menuScan" type="button">Scan a new room</button>
+        </div>
+      </div>
       <div class="views" role="radiogroup" aria-label="View">
         <button role="radio" aria-checked="true" data-view="model">Model</button>
         <button role="radio" aria-checked="false" data-view="plan">Plan</button>
