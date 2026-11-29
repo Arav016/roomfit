@@ -1,17 +1,13 @@
 import { Maquette } from "/static/scene.js";
 
 const $ = (id) => document.getElementById(id);
+// Who you are is a private, HttpOnly cookie the server sets; this page never sees it.
 const state = {
-  chatKey: localStorage.getItem("roomfit_chat"),
   token: localStorage.getItem("roomfit_token") || "",
   room: null,
   rooms: [],
   shown: null,  // layout id currently placed in the model
 };
-if (!state.chatKey) {
-  state.chatKey = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
-  localStorage.setItem("roomfit_chat", state.chatKey);
-}
 
 const model = new Maquette($("stage"), $("labels"), $("hoverTip"));
 
@@ -39,7 +35,7 @@ $("agent").addEventListener("transitionend", updateInsets);
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (state.token) headers["X-RoomFit-Token"] = state.token;
-  const init = { ...opts, headers };
+  const init = { credentials: "same-origin", ...opts, headers };
   if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
   const res = await fetch(path, init);
   if (res.status === 401) { await askToken(); return api(path, opts); }
@@ -74,10 +70,10 @@ async function loadRooms(selectId, { intro = false } = {}) {
   for (const r of state.rooms) {
     const o = document.createElement("option");
     o.value = r.id;
-    o.textContent = r.name;
+    o.textContent = r.shared ? `${r.name} (shared sample)` : r.name;
     sel.appendChild(o);
   }
-  const id = selectId || state.room?.id || state.rooms[0]?.id;
+  const id = selectId || state.room?.id;
   if (!id) return showHero();
   sel.value = id;
   await showRoom(id, { intro });
@@ -98,8 +94,10 @@ async function showRoom(id, { intro = false, activate = true } = {}) {
   const fixed = room.objects.filter((o) => !o.movable).length;
   $("ticketMeta").textContent =
     `Ceiling ${(room.height / 100).toFixed(2)} m. ${room.objects.length} pieces, ${fixed} built in. ` +
-    `Measured to about ${Math.round(room.uncertainty_cm)} cm.`;
-  if (activate) await api(`/api/rooms/${id}/activate`, { method: "POST", json: { chat_key: state.chatKey } });
+    (room.id === "sample"
+      ? "Shared sample room. Ask me to change it and you'll get your own private copy."
+      : `Measured to about ${Math.round(room.uncertainty_cm)} cm. Only you can see this room.`);
+  if (activate) await api(`/api/rooms/${id}/activate`, { method: "POST" });
 }
 
 async function showHero() {
@@ -121,8 +119,7 @@ document.querySelectorAll(".views button").forEach((b) => b.addEventListener("cl
 }));
 
 async function useSample() {
-  const r = await api("/api/rooms/sample", { method: "POST", json: { chat_key: state.chatKey } });
-  await loadRooms(r.id, { intro: true });
+  await loadRooms("sample", { intro: true });
   $("ask").focus();
 }
 $("heroSample").addEventListener("click", useSample);
@@ -259,14 +256,17 @@ async function ask(text) {
   const t0 = performance.now();
   const timer = setInterval(() => { clock.textContent = `${Math.round((performance.now() - t0) / 1000)} s`; }, 1000);
   try {
-    const r = await api("/api/chat", { method: "POST", json: { chat_key: state.chatKey, message: text } });
+    const r = await api("/api/chat", { method: "POST", json: { message: text } });
     working.remove();
     const reply = addTurn("agent", r.text || "Done.");
     if (r.cards?.length) {
       const res = renderCards(r.cards);
       $("thread").append(res);
     }
-    if (r.room_id && r.room_id === state.room?.id) {
+    if (r.room_id && r.room_id !== state.room?.id) {
+      // Editing the shared sample gives you your own copy; switch to it.
+      await loadRooms(r.room_id);
+    } else if (r.room_id) {
       const fresh = await api(`/api/rooms/${r.room_id}`);
       if (JSON.stringify(fresh.objects) !== JSON.stringify(state.room.objects) || fresh.width !== state.room.width) {
         await showRoom(r.room_id, { activate: false });
@@ -366,7 +366,6 @@ $("scanForm").addEventListener("submit", async (e) => {
   for (const f of files) fd.append("files", f);
   fd.append("hint", $("scanHint").value);
   fd.append("name", $("scanName").value);
-  fd.append("chat_key", state.chatKey);
   $("scanGo").disabled = true;
   $("scanProgress").hidden = false;
   step("upload");
@@ -416,7 +415,7 @@ $("scanForm").addEventListener("submit", async (e) => {
   try {
     const health = await (await fetch("/api/health")).json();
     if (health.auth_required && !state.token) await askToken();
-    const chat = await api(`/api/chat/${state.chatKey}`);
+    const chat = await api("/api/chat");
     for (const m of chat.history.slice(-8)) addTurn(m.role === "user" ? "user" : "agent", m.content);
     if (chat.history.length) $("intro").hidden = true;
     await loadRooms(chat.room_id, { intro: true });
