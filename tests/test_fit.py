@@ -92,3 +92,65 @@ def test_no_fit_suggests_a_size_that_would(bedroom):
     # And the suggestion is honest: that width really fits as-is.
     smaller = check_fit(room, ItemSpec("Loveseat", r.max_width_as_is_cm, 92, 86, "sofa"))
     assert smaller.status == "fits"
+
+
+# --- TVs and other wall items -------------------------------------------------
+
+def _sample():
+    from roomfit.samples import sample_bedroom
+    return sample_bedroom()
+
+
+def test_tv_is_never_put_on_the_floor():
+    room = _sample()
+    r = check_fit(room, ItemSpec("43in TV", 96, 16, 61, "television"))
+    assert r.status == "fits"
+    assert r.placement.mount == "wall" and r.placement.z > 50
+    # The bed faces south, so the TV goes on the south wall where you can see it from bed
+    assert r.placement.wall == "south"
+    assert "mounted on the south wall" in r.summary(room)
+    assert any("wall mount" in w for w in r.warnings)
+
+
+def test_tv_prefers_an_existing_tv_stand():
+    from roomfit.room import RoomObject
+    room = _sample()
+    room.objects.append(RoomObject(id="stand", name="TV stand", category="tv_stand", x=230, y=0, w=110, d=40,
+                                   h=50, facing="north"))
+    r = check_fit(room, ItemSpec("43in TV", 96, 16, 61, "tv"))
+    assert r.placement.mount == "surface" and r.placement.support_id == "stand"
+    assert r.placement.z == 50
+    after = apply_result(room, r, "TV")
+    assert after.get("__new__").support == "stand" and after.get("__new__").z == 50
+
+
+def test_tv_never_goes_over_a_window_or_door():
+    room = _sample()
+    r = check_fit(room, ItemSpec("43in TV", 96, 16, 61, "tv"))
+    p = r.placement
+    for op in room.openings:
+        if op.wall == p.wall:
+            a0 = p.rect.x if p.wall in ("north", "south") else p.rect.y
+            span = (a0, a0 + 96)
+            assert span[1] <= op.offset or span[0] >= op.offset + op.width
+
+
+def test_tv_with_nowhere_sensible_is_a_clear_no():
+    room = Room(width=200, depth=200, openings=[Opening(kind="door", wall="south", offset=0, width=90, height=205)]
+                + [Opening(kind="window", wall=w, offset=0, width=200, height=150, sill=40)
+                   for w in ("north", "east", "west")])
+    r = check_fit(room, ItemSpec("Big TV", 150, 20, 90, "tv"))
+    assert r.status == "does_not_fit"
+    assert "floor" in r.reasons[0]
+
+
+def test_low_furniture_can_go_under_a_mounted_tv_but_tall_cannot():
+    from roomfit.room import RoomObject
+    room = Room(width=300, depth=300, openings=[Opening(kind="door", wall="south", offset=0, width=80, height=205)],
+                objects=[RoomObject(id="tv", name="TV", category="tv", x=100, y=294, w=100, d=6, h=60, z=90,
+                                    facing="south", movable=False)])
+    low = check_fit(room, ItemSpec("Low console", 100, 35, 50, "media_console"))
+    assert low.status == "fits"
+    tall = check_fit(room, ItemSpec("Shelf", 280, 35, 180, "bookshelf"))
+    if tall.placement and tall.placement.wall == "north":
+        assert not tall.placement.rect.overlaps(room.get("tv").rect)

@@ -30,6 +30,13 @@ DEFAULT_ACCESS_CLEARANCE = {
     "media_console": 40, "sofa": 45, "couch": 45, "piano": 70,
 }
 
+# Things that go on a wall (or, for a TV, on top of furniture), never on the floor.
+WALL_MOUNT_CATEGORIES = {"tv", "mirror", "wall_shelf", "floating_shelf", "wall_art", "painting", "clock"}
+
+# Furniture a TV can stand on, best first.
+TV_SURFACES = {"tv_stand": 100, "media_console": 100, "sideboard": 80, "dresser": 70, "chest": 65,
+               "cabinet": 65, "console_table": 60, "desk": 45}
+
 # Things that are part of the building, never "move this".
 FIXED_CATEGORIES = {"radiator", "closet", "built_in", "column", "fireplace", "sink", "toilet", "bathtub"}
 
@@ -48,6 +55,8 @@ def normalize_category(raw: str) -> str:
         "armoire": "wardrobe", "chest_of_drawers": "dresser",
         "office_chair": "chair", "desk_chair": "chair", "armchair": "chair",
         "computer_desk": "desk", "writing_desk": "desk",
+        "television": "tv", "smart_tv": "tv", "tv_set": "tv", "flat_screen_tv": "tv", "led_tv": "tv",
+        "oled_tv": "tv", "4k_tv": "tv", "monitor_tv": "tv", "wall_mirror": "mirror", "floating_shelves": "floating_shelf",
     }
     return aliases.get(c, c)
 
@@ -90,6 +99,8 @@ class RoomObject(BaseModel):
     h: float = Field(gt=0, description="height, cm")
     facing: Wall | None = Field(default=None, description="direction the usable front faces")
     movable: bool = True
+    z: float = Field(default=0, ge=0, description="height of the bottom above the floor, cm (wall-mounted or on furniture)")
+    support: str | None = Field(default=None, description="id of the furniture this stands on, if any")
     access_clearance: float | None = None
     confidence: float = Field(default=0.6, ge=0, le=1)
     notes: str = ""

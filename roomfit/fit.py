@@ -25,7 +25,8 @@ import cv2
 import numpy as np
 
 from .geometry import OPPOSITE, WALLS, Rect, Wall, rect_against_wall, wall_length
-from .room import DEFAULT_ACCESS_CLEARANCE, WALL_CATEGORIES, Room, RoomObject, normalize_category
+from .room import (DEFAULT_ACCESS_CLEARANCE, TV_SURFACES, WALL_CATEGORIES, WALL_MOUNT_CATEGORIES, Room,
+                   RoomObject, normalize_category)
 
 FitStatus = Literal["fits", "fits_with_rearrangement", "does_not_fit"]
 
@@ -61,9 +62,17 @@ class Placement:
     facing: Wall | None
     wall: Wall | None
     score: float
+    z: float = 0.0  # height of the bottom above the floor, cm
+    mount: str | None = None  # None (on the floor), "wall", or "surface"
+    support_id: str | None = None
+    support_name: str | None = None
+    spare: float | None = None  # free space either side, for wall and surface placements
 
     def to_dict(self) -> dict:
-        return {"footprint": self.rect.as_dict(), "facing": self.facing, "against_wall": self.wall}
+        d = {"footprint": self.rect.as_dict(), "facing": self.facing, "against_wall": self.wall}
+        if self.mount:
+            d |= {"mount": self.mount, "elevation_cm": round(self.z), "on": self.support_name}
+        return d
 
 
 @dataclass
@@ -129,6 +138,8 @@ class FitResult:
 def describe_location(p: Placement | None, room: Room) -> str:
     if p is None:
         return "nowhere"
+    if p.mount == "surface":
+        return f"on top of the {p.support_name}"
     cx, cy = p.rect.center
     if p.wall:
         along = cx if p.wall in ("north", "south") else cy
@@ -136,6 +147,8 @@ def describe_location(p: Placement | None, room: Room) -> str:
         third = "middle" if length / 3 <= along <= 2 * length / 3 else (
             ("west end" if along < length / 3 else "east end") if p.wall in ("north", "south")
             else ("south end" if along < length / 3 else "north end"))
+        if p.mount == "wall":
+            return f"mounted on the {p.wall} wall ({third}), bottom edge {p.z:.0f} cm above the floor"
         return f"against the {p.wall} wall ({third})"
     ns = "north" if cy > room.depth * 0.6 else "south" if cy < room.depth * 0.4 else ""
     ew = "east" if cx > room.width * 0.6 else "west" if cx < room.width * 0.4 else ""
@@ -154,13 +167,16 @@ class Scene:
     # object id -> (rect, facing). Objects absent from here are "lifted" (being moved).
     placed: dict[str, tuple[Rect, Wall | None]]
     extra: list[tuple[str, Rect, Wall | None, float]] = field(default_factory=list)  # new items: name, rect, facing, clearance
+    # Things off the floor (wall-mounted, or standing on furniture): footprint and bottom height.
+    elevated: list[tuple[Rect, float]] = field(default_factory=list)
 
     @classmethod
     def of(cls, room: Room) -> Scene:
-        return cls(room, {o.id: (o.rect, o.facing) for o in room.objects})
+        return cls(room, {o.id: (o.rect, o.facing) for o in room.objects if o.z <= 0},
+                   elevated=[(o.rect, o.z) for o in room.objects if o.z > 0])
 
     def copy(self) -> Scene:
-        return Scene(self.room, dict(self.placed), list(self.extra))
+        return Scene(self.room, dict(self.placed), list(self.extra), list(self.elevated))
 
     def obstacles(self) -> list[Rect]:
         return [r for r, _ in self.placed.values()] + [r for _, r, _, _ in self.extra]
@@ -194,6 +210,9 @@ def _is_free(scene: Scene, rect: Rect, facing: Wall | None, clearance: float, he
             return False
     for dz in scene.door_zones():
         if rect.overlaps(dz):
+            return False
+    for er, ez in scene.elevated:  # fine underneath a wall-mounted TV, if it's low enough
+        if height > ez - 2 and rect.overlaps(er):
             return False
     for az in scene.access_zones():
         if rect.overlaps(az):
@@ -446,6 +465,8 @@ class FitChecker:
             return res
 
         self._delivery_warning(spec, res)
+        if spec.category in WALL_MOUNT_CATEGORIES:
+            return self._check_mounted(spec, res)
 
         base = Scene.of(room)
         p = self._place(base, spec)
@@ -473,8 +494,129 @@ class FitChecker:
                                f"(at this depth) would fit; this one is {spec.width:.0f} cm")
         return res
 
+    # -- things that go on a wall or on top of furniture ------------------------
+
+    def _viewing_walls(self) -> dict[Wall, float]:
+        """How much each wall is what you look at from the bed or sofa (0..1)."""
+        score: dict[Wall, float] = {}
+        for o in self.room.objects:
+            if o.category in ("bed", "sofa") and o.facing:
+                score[o.facing] = max(score.get(o.facing, 0.0), 1.0 if o.category == "bed" else .9)
+        return score
+
+    def _headboard_walls(self) -> set[Wall]:
+        return {OPPOSITE[o.facing] for o in self.room.objects if o.category == "bed" and o.facing}
+
+    @staticmethod
+    def _panel_height(spec: ItemSpec) -> float:
+        return spec.height * (.93 if spec.category == "tv" else 1.0)  # listed TV heights include the stand
+
+    def _mount_height(self, spec: ItemSpec) -> float:
+        centre = {"tv": 115.0, "mirror": 150.0, "wall_art": 150.0, "painting": 150.0, "clock": 170.0}.get(
+            spec.category, 140.0)
+        h = self._panel_height(spec)
+        bottom = max(centre - h / 2, 45.0)
+        return min(bottom, self.room.height - 10 - h)
+
+    def _wall_spans(self, spec: ItemSpec, bottom: float) -> list[Placement]:
+        room = self.room
+        top = bottom + self._panel_height(spec)
+        view = self._viewing_walls()
+        blocked_walls = self._headboard_walls() if spec.category == "tv" else set()
+        out = []
+        for wall in WALLS:
+            if wall in blocked_walls:
+                continue  # nobody watches TV from behind their own headboard
+            length = wall_length(wall, room.width, room.depth)
+            if spec.width > length - 10:
+                continue
+            horizontal = wall in ("north", "south")
+            # Stretches of this wall that can't take it at this height
+            bad: list[tuple[float, float]] = []
+            for op in room.openings:
+                if op.wall != wall:
+                    continue
+                if op.kind == "window":
+                    w_top = op.sill + (op.height or 120)
+                    if bottom < w_top and top > op.sill:
+                        bad.append((op.offset - 5, op.offset + op.width + 5))
+                else:
+                    bad.append((op.offset - 10, op.offset + op.width + 10))
+            for o in room.objects:
+                if wall not in o.rect.touches_wall(room.bounds, tol=8):
+                    continue
+                o_top = o.z + o.h + (45 if o.category == "bed" else 0)  # beds have headboards
+                if o_top > bottom - 5:
+                    a0, a1 = (o.x, o.x + o.w) if horizontal else (o.y, o.y + o.d)
+                    bad.append((a0 - 3, a1 + 3))
+            n = int((length - 10 - spec.width) // STEP) + 1
+            for i in range(max(n, 0)):
+                off = 5 + i * STEP
+                if not all(off + spec.width <= b0 or off >= b1 for b0, b1 in bad):
+                    continue
+                r = rect_against_wall(wall, off, spec.width, 6.0, room.width, room.depth)
+                # Prefer the wall you look at from the bed or sofa, centred on it.
+                centre_pull = 1 - abs((off + spec.width / 2) - length / 2) / (length / 2)
+                score = 80 + 45 * view.get(wall, 0) + 15 * centre_pull
+                left = min([off - b1 for b0, b1 in bad if b1 <= off] + [off - 5])
+                right = min([b0 - (off + spec.width) for b0, b1 in bad if b0 >= off + spec.width]
+                            + [length - 5 - (off + spec.width)])
+                out.append(Placement(r, OPPOSITE[wall], wall, score, z=bottom, mount="wall",
+                                     spare=max(min(left, right), 0)))
+        return out
+
+    def _surfaces(self, spec: ItemSpec) -> list[Placement]:
+        room = self.room
+        if spec.category != "tv":
+            return []
+        occupied = {o.support for o in room.objects if o.support}
+        view = self._viewing_walls()
+        out = []
+        for o in room.objects:
+            if o.category not in TV_SURFACES or o.z > 0 or o.id in occupied:
+                continue
+            along, deep = (o.d, o.w) if o.facing in ("east", "west") else (o.w, o.d)
+            if spec.width > along * 1.15 or spec.depth > deep + 2:
+                continue
+            if o.h > 110 or o.h + spec.height > room.height - 5:
+                continue
+            cx, cy = o.rect.center
+            if o.facing in ("east", "west"):
+                r = Rect(cx - spec.depth / 2, cy - spec.width / 2, spec.depth, spec.width)
+            else:
+                r = Rect(cx - spec.width / 2, cy - spec.depth / 2, spec.width, spec.depth)
+            facing = o.facing
+            if facing is None:
+                walls = o.rect.touches_wall(room.bounds, tol=8)
+                facing = OPPOSITE[walls[0]] if walls else "south"
+            back_wall = OPPOSITE[facing]
+            score = TV_SURFACES[o.category] + 45 * view.get(back_wall, 0)  # the wall the viewer looks at
+            out.append(Placement(r, facing, back_wall, score, z=o.h, mount="surface", support_id=o.id,
+                                 support_name=o.name, spare=max((along - spec.width) / 2, 0)))
+        return out
+
+    def _check_mounted(self, spec: ItemSpec, res: FitResult) -> FitResult:
+        """TVs, mirrors and art go on a wall or (TVs) on furniture, never on the floor."""
+        options = self._surfaces(spec) + self._wall_spans(spec, self._mount_height(spec))
+        if not options:
+            res.reasons.append(
+                "it doesn't belong on the floor, and no wall has a free stretch at the right height (windows, doors "
+                "or tall furniture are in the way)" + (", and nothing is wide enough to stand it on"
+                                                         if spec.category == "tv" else ""))
+            if spec.category == "tv":
+                res.reasons.append("a smaller screen, or a TV stand, would give it a place")
+            return res
+        best = max(options, key=lambda p: p.score)
+        res.status, res.placement, res.spare_cm = "fits", best, best.spare
+        if best.mount == "wall":
+            res.warnings.append("you'll need a TV wall mount (often sold separately), fixed into studs or rated anchors"
+                                if spec.category == "tv" else "hang it on anchors rated for its weight")
+        return res
+
     def _search_rearrangement(self, base: Scene, spec: ItemSpec) -> tuple[Placement, list[Move]] | None:
-        movable = sorted((o for o in self.room.objects if o.movable), key=lambda o: o.rect.area)
+        supports = {o.support for o in self.room.objects if o.support}
+        movable = sorted((o for o in self.room.objects if o.movable and o.z <= 0 and o.id not in supports),
+                         key=lambda o: o.rect.area)
         if not movable or self.max_moves < 1:
             return None
         combos: list[tuple[RoomObject, ...]] = [(o,) for o in movable[:10]]
@@ -585,6 +727,7 @@ def apply_result(room: Room, result: FitResult, product_name: str) -> Room:
         new.objects.append(RoomObject(
             id="__new__", name=product_name, category=result.item.category, x=r.x, y=r.y, w=r.w, d=r.d,
             h=result.item.height, facing=result.placement.facing, notes="proposed purchase",
-            access_clearance=result.item.front_clearance,
+            access_clearance=result.item.front_clearance, z=result.placement.z,
+            support=result.placement.support_id,
         ))
     return new
