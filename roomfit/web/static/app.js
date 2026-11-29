@@ -435,6 +435,12 @@ function tagFor(card) {
     b.addEventListener("click", () => placeLayout(fit.layout_id, card));
     actions.append(b);
   }
+  if (fit.layout_id && card.scanned) {
+    const b = el("button", "btn btn-quiet", "See it in my room");
+    b.type = "button";
+    b.addEventListener("click", () => showPhoto(fit.layout_id, card));
+    actions.append(b);
+  }
   if (card.url) {
     const listing = card.link === "listing";
     const a = el("a", "btn btn-quiet", listing ? "Open the listing" : "View deal");
@@ -447,6 +453,39 @@ function tagFor(card) {
   }
   return t;
 }
+
+// ---- a picture of the deal in your real room, made from a frame of your scan video
+async function showPhoto(layoutId, card) {
+  const d = $("photoDialog");
+  $("photoTitle").textContent = card.title;
+  $("photoImg").hidden = true;
+  $("photoImg").removeAttribute("src");
+  $("photoMsg").className = "photo-msg";
+  $("photoMsg").textContent = "Finding the frame of your video that shows the spot, then painting it in. This takes about half a minute.";
+  $("photoWorking").hidden = false;
+  if (!d.open) d.showModal();
+  try {
+    const r = await api(`/api/layouts/${layoutId}/photo`, { method: "POST" });
+    if (r.error) {
+      $("photoMsg").className = "photo-msg is-error";
+      $("photoMsg").textContent = r.error;
+      return;
+    }
+    const img = $("photoImg");
+    img.onload = () => {
+      img.hidden = false;
+      $("photoMsg").textContent = "An image model painted this into a frame of your video, so it shows the look, not exact measurements. The fit check is what's measured.";
+    };
+    img.alt = `${card.title} pictured in your room`;
+    img.src = r.url;
+  } catch (err) {
+    $("photoMsg").className = "photo-msg is-error";
+    $("photoMsg").textContent = `That didn't work: ${err.message}`;
+  } finally {
+    $("photoWorking").hidden = true;
+  }
+}
+$("photoClose").addEventListener("click", () => $("photoDialog").close());
 
 function renderCards(cards) {
   const wrap = el("div", "results");

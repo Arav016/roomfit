@@ -335,6 +335,16 @@ dialog::backdrop { background: rgba(27, 35, 31, .45); backdrop-filter: blur(3px)
 .filmstrip img { height: 74px; border-radius: 4px; flex-shrink: 0; animation: pop .35s ease both; }
 @keyframes pop { from { opacity: 0; transform: translateY(6px); } }
 
+.photo { width: min(920px, calc(100vw - 32px)); padding: 20px 22px 18px; }
+.photo-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.photo-head h2 { font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: -.02em; margin: 0; }
+.photo-frame { position: relative; min-height: 180px; display: grid; place-items: center; background: var(--paper-deep); border-radius: 6px; overflow: hidden; }
+.photo-frame img { display: block; width: 100%; max-height: 70vh; object-fit: contain; background: #111; }
+.photo-working { margin: 0; }
+.photo-working .working-tape { width: 120px; }
+.photo-msg { margin: 12px 0 4px; color: var(--ink-2); font-size: 14.5px; }
+.photo-msg.is-error { color: #9b1c20; }
+.photo-privacy { margin: 0; color: var(--ink-3); font-size: 13px; }
 .gate { width: min(380px, calc(100vw - 32px)); }
 .gate form { padding: 24px; display: grid; gap: 12px; }
 .gate h2 { font-family: var(--display); font-weight: 800; letter-spacing: -.02em; margin: 0; }

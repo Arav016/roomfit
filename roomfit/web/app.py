@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import budget, store
+from .. import budget, preview, store
 from ..agent import run_agent
 from ..config import get_settings
 from ..llm import LLMNotConfigured, Refused
@@ -342,6 +342,36 @@ def layout_png(layout_id: str, owner: str = Depends(existing_owner)) -> FileResp
     if not p.exists():
         raise HTTPException(404, "layout not found")
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/layouts/{layout_id}/photo")
+def layout_photo(layout_id: str, owner: str = Depends(owner_id), level: str = Depends(tier)) -> dict:
+    """Picture this deal in your real room: one of your scan's frames, with the item painted in."""
+    _layout_for(owner, layout_id)
+    url = f"/photos/{layout_id}.jpg"
+    if preview.preview_path(layout_id).exists():
+        return {"url": url, **preview.make_preview(layout_id, owner)}
+    why = preview.blocked(owner, level) or budget.check(owner, level, 0.03)
+    if why:
+        return {"error": why, "paused": True, "tier": level}
+    try:
+        with keep_awake("roomfit-photo"), budget.spending_as(owner, level):
+            info = preview.make_preview(layout_id, owner)
+    except (preview.PreviewError, budget.BudgetExceeded) as exc:
+        return {"error": str(exc)}
+    except LLMNotConfigured as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"url": url, **info}
+
+
+@app.get("/photos/{layout_id}.jpg")
+def photo_jpg(layout_id: str, owner: str = Depends(existing_owner)) -> FileResponse:
+    """A picture of your own room, so only you can open it."""
+    _layout_for(owner, layout_id)
+    p = preview.preview_path(layout_id)
+    if not p.exists():
+        raise HTTPException(404, "picture not found")
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/layouts/{layout_id}")

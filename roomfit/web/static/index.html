@@ -176,6 +176,19 @@
     </form>
   </dialog>
 
+  <dialog class="photo" id="photoDialog" aria-labelledby="photoTitle">
+    <div class="photo-head">
+      <h2 id="photoTitle">In your room</h2>
+      <button type="button" class="icon-btn" id="photoClose" aria-label="Close">&times;</button>
+    </div>
+    <div class="photo-frame">
+      <img id="photoImg" alt="" hidden>
+      <div class="working photo-working" id="photoWorking"><span class="working-tape"></span></div>
+    </div>
+    <p class="photo-msg" id="photoMsg" aria-live="polite"></p>
+    <p class="photo-privacy">To make this, one frame of your video is sent to the image model. Only you can see the picture.</p>
+  </dialog>
+
   <dialog class="gate" id="deleteDialog" aria-labelledby="deleteTitle">
     <form method="dialog">
       <h2 id="deleteTitle">Delete <span id="deleteName">this room</span>?</h2>

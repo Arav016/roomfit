@@ -172,6 +172,7 @@ def delete_room(room_id: str, owner: str) -> None:
             meta = _read_json(p) or {}
             if meta.get("room_id") == room_id and meta.get("owner") == owner:
                 p.with_suffix(".png").unlink(missing_ok=True)
+                p.with_suffix(".photo.jpg").unlink(missing_ok=True)  # a picture of the room with the item in it
                 p.unlink(missing_ok=True)
         for p in _dir("jobs").glob("*.json"):
             job = _read_json(p) or {}

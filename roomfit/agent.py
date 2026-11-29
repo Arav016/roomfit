@@ -271,15 +271,20 @@ class Session:
         self.room = rooms[0]
         return {"ok": True, "active_room": self.room.name, "room": self.room.summary()}
 
-    def _save_layout(self, res, out: dict, title: str, price_note: str, room: Room | None = None) -> str:
+    def _save_layout(self, res, out: dict, title: str, price_note: str, room: Room | None = None,
+                     image_url: str | None = None) -> str:
         room = room or self.room
         png = render_layout(room, res, title[:40], price_note)
         after = apply_result(room, res, title)
+        item = {"name": title, "category": res.item.category, "width": res.item.width, "depth": res.item.depth,
+                "height": res.item.height}
         return store.save_layout(png, {"room_id": room.id, "room_name": room.name, "owner": self.owner,
                                        "title": title, "price_note": price_note, "fit": out,
-                                       "room_after": after.model_dump()})
+                                       "room_after": after.model_dump(), "item": item,
+                                       "image_url": image_url, "scanned": room.source == "video"})
 
-    def _fit_rooms(self, rooms: list[Room], spec: ItemSpec, title: str, price_note: str) -> dict:
+    def _fit_rooms(self, rooms: list[Room], spec: ItemSpec, title: str, price_note: str,
+                   image_url: str | None = None) -> dict:
         """Fit-check in each room. The best room's verdict leads; the others ride along."""
         rank = {"fits": 0, "fits_with_rearrangement": 1, "does_not_fit": 2}
         results = []
@@ -287,7 +292,7 @@ class Session:
             checker = FitChecker(room, walkway=self.settings.walkway_cm)
             fit = self._fit_and_render(checker, ItemSpec(spec.name, spec.width, spec.depth, spec.height,
                                                          spec.category, purpose=spec.purpose),
-                                       title, price_note, room=room)
+                                       title, price_note, room=room, image_url=image_url)
             fit["room_id"], fit["room_name"] = room.id, room.name
             results.append(fit)
         active = self.room.id if self.room else None
@@ -304,18 +309,18 @@ class Session:
         return best
 
     def _fit_and_render(self, checker: FitChecker, spec: ItemSpec, title: str, price_note: str,
-                        room: Room | None = None) -> dict:
+                        room: Room | None = None, image_url: str | None = None) -> dict:
         room = room or self.room
         res = checker.check(spec)
         out = res.to_dict(room)
         if res.status != "does_not_fit":
-            layout_id = self._save_layout(res, out, title, price_note, room)
+            layout_id = self._save_layout(res, out, title, price_note, room, image_url)
             out["layout_id"] = layout_id
             bucket = self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits
             bucket.append(layout_id)
             # Other sensible ways to place it (a TV: mounted, on furniture, on a stand you'd add)
             for opt, opt_out in zip(res.options, out.get("options", [])):
-                opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note, room)
+                opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note, room, image_url)
         return out
 
     def find_furniture(self, args: dict) -> dict:
@@ -361,7 +366,8 @@ class Session:
                 note = f"${p.price:,.0f}" if currency == "USD" else f"{currency} {p.price:,.0f}"
                 if b.status != "within_budget" and b.status != "no_budget":
                     note += f" - {b.text(currency)}"
-                row["fit"] = self._fit_rooms(targets, spec, p.title, note)
+                row["fit"] = self._fit_rooms(targets, spec, p.title, note, image_url=p.image_url)
+                row["scanned"] = any(r.source == "video" for r in targets)
             rows.append(row)
             self.cards.append(row)
 
