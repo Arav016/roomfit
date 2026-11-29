@@ -24,7 +24,7 @@ ROOM_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "required": ["room_name", "width_cm", "depth_cm", "height_cm", "scale_reasoning", "uncertainty_cm",
-                 "openings", "objects", "coverage_gaps", "notes"],
+                 "openings", "objects", "coverage_gaps", "notes", "single_room", "other_spaces"],
     "properties": {
         "room_name": {"type": "string"},
         "width_cm": {"type": "number", "description": "west-to-east interior size"},
@@ -71,6 +71,8 @@ ROOM_SCHEMA = {
             },
         },
         "coverage_gaps": {"type": "string"},
+        "single_room": {"type": "boolean", "description": "false if the video walks through more than one room or floor"},
+        "other_spaces": {"type": "string", "description": "the other rooms or floors seen, if any"},
         "notes": {"type": "string"},
     },
 }
@@ -92,11 +94,13 @@ Getting scale right is the most important part. Anchor on objects with standard 
 interior doors ~80-90 cm wide and ~203-210 cm tall; door handles ~95 cm high; ceilings usually 240-275 cm; outlets ~30 cm and light switches ~120 cm high; twin bed 97x191, full 137x191, queen 152x203, king 193x203; desks ~75 cm high; dining chairs seat ~45 cm; standard floor tiles 30-60 cm; kitchen counters 90 cm.
 Explain your anchors in scale_reasoning, and give an honest uncertainty_cm (typically 10-30).
 If parts of the room were not visible, say which in coverage_gaps and make a conservative guess (assume a wall there, not open floor).
+If the video moves through more than one room or floor (walking through a doorway into another room, up stairs, a hallway), set single_room to false, list the other spaces in other_spaces, and model ONLY the room that appears in most frames. Never merge several rooms into one plan.
 {user_hint}
 Return only the JSON."""
 
 
-def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None = None) -> Room:
+def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None = None) -> tuple[Room, str | None]:
+    """Returns the room, and a warning if the video covered more than one room or floor."""
     if not frames:
         raise ValueError("no frames to reconstruct from")
     content: list[dict] = []
@@ -121,7 +125,12 @@ def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None 
     )
     ensure_not_refused(msg)
     data = json.loads(text_of(msg))
-    return room_from_scan(data, name=name)
+    warning = None
+    if data.get("single_room") is False:
+        others = (data.get("other_spaces") or "other rooms").strip()
+        warning = (f"This video seems to cover more than one space ({others}). I modelled only the main room. "
+                   f"For the others, scan each room separately with its own video.")
+    return room_from_scan(data, name=name), warning
 
 
 def room_from_scan(data: dict, name: str | None = None) -> Room:

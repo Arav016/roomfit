@@ -39,14 +39,16 @@ def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = 
 
             _status(job_id, state="reconstructing", frames=len(frames),
                     message=f"Measuring your room from {len(frames)} frames (this takes a minute or two)...")
-            room = reconstruct_room(frames, user_hint=hint, name=name)
+            room, warning = reconstruct_room(frames, user_hint=hint, name=name)
+            if warning:
+                room.notes = f"{warning} {room.notes}".strip()
             room.owner = owner  # private to whoever uploaded the video
             store.save_room(room)
             if chat_key:
                 chat = store.load_chat(chat_key)
                 chat["room_id"] = room.id
                 store.save_chat(chat)
-            _status(job_id, state="done", room_id=room.id,
+            _status(job_id, state="done", room_id=room.id, warning=warning,
                     message=f"Done: {room.name}, about {room.width:.0f} x {room.depth:.0f} cm with "
                             f"{len(room.objects)} pieces of furniture.")
             return room.id

@@ -82,3 +82,16 @@ def test_run_scan_end_to_end_with_stubbed_model(tmp_path, monkeypatch):
     assert sum(1 for c in content if c["type"] == "image") >= 8
     assert "340 cm wide" in content[-1]["text"]
     assert captured["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_multi_room_video_is_flagged_not_merged(tmp_path, monkeypatch):
+    p = tmp_path / "flat.mp4"
+    _video(p)
+    data = dict(SCAN_JSON, single_room=False, other_spaces="a hallway and a kitchen")
+    monkeypatch.setattr(reconstruct, "create_message", lambda *a, **kw: SimpleNamespace(
+        stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(data))]))
+    room_id = run_scan("job_flat", [p])
+    job = store.load_job("job_flat")
+    assert room_id and job["state"] == "done"
+    assert "more than one space" in job["warning"] and "kitchen" in job["warning"]
+    assert "scan each room separately" in store.load_room(room_id).notes
