@@ -38,10 +38,10 @@ def test_web_search_parses_report_tool_and_separates_unknown_dims(monkeypatch):
     report = SimpleNamespace(type="tool_use", name="report_products", id="tu1", input={
         "search_notes": "searched sale pages",
         "products": [
-            {"title": "Oak desk", "retailer": "Shop", "url": "https://shop/1", "price": 149.0, "currency": "USD",
+            {"title": "Oak desk", "retailer": "Shop", "url": "https://www.walmart.com/ip/oak-desk/111", "price": 149.0, "currency": "USD",
              "original_price": 199.0, "deal_note": "BF 25% off", "width": 47.2, "depth": 23.6, "height": 29.5,
              "unit": "in", "dims_source": "listing", "image_url": None},
-            {"title": "Mystery desk", "retailer": "Shop", "url": "https://shop/2", "price": 99.0, "currency": "USD",
+            {"title": "Mystery desk", "retailer": "Shop", "url": "https://www.walmart.com/ip/mystery-desk/222", "price": 99.0, "currency": "USD",
              "original_price": None, "deal_note": "", "width": None, "depth": None, "height": None,
              "unit": "in", "dims_source": "unknown", "image_url": None},
         ]})
@@ -85,3 +85,27 @@ def test_link_kind_tells_product_pages_from_listings():
     assert all(link_kind(u) == "listing" for u in listing), [u for u in listing if link_kind(u) != "listing"]
     assert link_kind("https://shop.example/thing-123", claimed="listing") == "listing"
     assert link_kind("") == "none"
+
+
+def test_listing_links_are_resolved_to_product_pages(monkeypatch):
+    listing = Product(title='Samsung 32" F6000F (UN32F6000FFXZA)', retailer="Best Buy", price=149.99,
+                      url="https://www.bestbuy.com/site/searchpage.jsp?st=samsung+32", link="listing")
+    other = Product(title="Desk", retailer="Wayfair", price=99, link="listing",
+                    url="https://www.wayfair.com/furniture/sb2/desks-c1780384.html")
+    calls = []
+
+    def fake_create(*a, **kw):
+        calls.append(kw)
+        return SimpleNamespace(stop_reason="tool_use", content=[SimpleNamespace(
+            type="tool_use", name="report_links", id="l1", input={"links": [
+                {"index": 0, "url": "https://www.bestbuy.com/site/samsung-32-class-f6000f/6612345.p?skuId=6612345"},
+                {"index": 1, "url": "https://www.amazon.com/dp/B000000"},  # different store: rejected
+            ]})])
+
+    monkeypatch.setattr(web_mod, "create_message", fake_create)
+    assert web_mod.resolve_listing_links([listing, other]) == 1
+    assert listing.link == "product" and "6612345.p" in listing.url
+    assert other.link == "listing"  # a link to another store is never swapped in
+    search_tool = calls[0]["tools"][0]
+    assert search_tool["name"] == "web_search"
+    assert set(search_tool["allowed_domains"]) == {"bestbuy.com", "wayfair.com"}

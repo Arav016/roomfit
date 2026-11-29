@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from urllib.parse import urlparse
 
 from ..llm import create_message, ensure_not_refused, model_for, web_tools
 from .base import Product, ProductSearchError, SearchResult, link_kind, to_cm
@@ -63,6 +64,73 @@ REPORT_TOOL = {
     },
 }
 
+LINKS_TOOL = {
+    "name": "report_links",
+    "description": "Report the product pages you found. Call this once, at the end.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["links"],
+        "properties": {
+            "links": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["index", "url"],
+                    "properties": {"index": {"type": "integer"}, "url": {"type": "string"}},
+                },
+            },
+        },
+    },
+}
+
+
+def _domain(url: str) -> str:
+    host = urlparse(url).netloc.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def resolve_listing_links(products: list[Product], max_items: int = 4) -> int:
+    """Swap listing-page links for the product's own page, found on the same store. Returns how many."""
+    todo = [p for p in products if p.link == "listing" and _domain(p.url)][:max_items]
+    if not todo:
+        return 0
+    domains = sorted({_domain(p.url) for p in todo})
+    lines = "\n".join(f"{i}. {p.title} at {p.retailer or _domain(p.url)}, {p.currency} {p.price:,.2f}"
+                       for i, p in enumerate(todo))
+    prompt = f"""Each product below was only found on a search, category or deals page. For each one, search that store for the exact product (use the model number when the title has one) and find the product's own page, the page for that one item.
+
+{lines}
+
+Only use URLs that appear in your search results, exactly as they appear. Skip any product you can't find. Then call report_links once."""
+    model = model_for("search")
+    search = web_tools(model, len(todo) + 1, 0, MAX_PAGE_TOKENS)[0] | {"allowed_domains": domains}
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    found = 0
+    for _ in range(3):
+        msg = create_message("search", max_tokens=4000, tools=[search, LINKS_TOOL], tool_choice={"type": "auto"},
+                             messages=messages, output_config={"effort": "low"})
+        ensure_not_refused(msg)
+        call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
+                     and b.name == "report_links"), None)
+        if call is not None:
+            for item in call.input.get("links", []):
+                i, url = item.get("index"), str(item.get("url", "")).strip()
+                if isinstance(i, int) and 0 <= i < len(todo) and _domain(url) == _domain(todo[i].url) \
+                        and link_kind(url) == "product":
+                    todo[i].url, todo[i].link = url, "product"
+                    found += 1
+            return found
+        if msg.stop_reason == "pause_turn":
+            messages = [messages[0], {"role": "assistant", "content": msg.content}]
+            continue
+        messages.append({"role": "assistant", "content": msg.content})
+        messages.append({"role": "user", "content": "Now call report_links with what you found."})
+    return found
+
+
 SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide whether a product physically fits in their room based on the dimensions you report, so:
 - Only report dimensions you actually read for that exact product: on its product page, its spec sheet, or a search-result snippet from the retailer's own listing (dims_source "listing"). Never guess or use "typical" sizes. If you can't find them, use null and dims_source "unknown".
 - Report the overall assembled dimensions (including arms, legs and headboards), in the unit the page uses.
@@ -104,7 +172,12 @@ Fit in a real room is the priority, so:
         call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
                      and b.name == "report_products"), None)
         if call is not None:
-            return _parse(call.input, currency)
+            result = _parse(call.input, currency)
+            try:
+                resolve_listing_links(result.products + result.without_dims)
+            except Exception as exc:  # a better link is nice to have; never lose the results over it
+                log.warning("couldn't resolve listing links: %s", exc)
+            return result
         if msg.stop_reason == "pause_turn":
             # The server-side search loop hit its iteration cap; resend to resume.
             messages = [messages[0], {"role": "assistant", "content": msg.content}]
