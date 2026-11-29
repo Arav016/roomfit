@@ -3,12 +3,36 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 IN_TO_CM = 2.54
+
+# URL shapes of a single product's page at common retailers, and of pages that list many.
+PRODUCT_URL = re.compile(
+    r"amazon\.[a-z.]+/(.+/)?(dp|gp/product)/|walmart\.com/ip/|target\.com/p/|bestbuy\.com/site/.+\.p(\?|$)"
+    r"|bestbuy\.com/.*skuId=|wayfair\.[a-z.]+/.+/pdp/|ikea\.com/.+/p/|homedepot\.com/p/|lowes\.com/pd/"
+    r"|costco\.com/.+\.product\.|overstock\.com/.+/product\.html|aosom\.com/item/|newegg\.com/p/"
+    r"|bhphotovideo\.com/c/product/|westelm\.com/products/|potterybarn\.com/products/|article\.com/product/"
+    r"|ashleyfurniture\.com/p/|/products?/[^/?#]+", re.I)
+LISTING_URL = re.compile(
+    r"/s\?|[?&](k|q|query|search|searchterm|st|keyword)=|/search|/browse/|/b/|/c/|/sb\d/|/category|/categories"
+    r"|/collections?/|[/-]deals?\b|/shop/|/cp/|black-friday|cyber-monday|/l/|/brands?/|/promo/|/all-|/sale/", re.I)
+
+
+def link_kind(url: str, claimed: str | None = None) -> str:
+    """Is this the product's own page, or a page listing many products?"""
+    if not url:
+        return "none"
+    if PRODUCT_URL.search(url):
+        return "product"
+    if LISTING_URL.search(url):
+        return "listing"
+    return claimed if claimed in ("product", "listing") else "product"
+
 
 BudgetStatus = Literal["within_budget", "slightly_over_budget", "over_budget", "no_budget"]
 
@@ -28,6 +52,7 @@ class Product(BaseModel):
     depth_cm: float | None = None
     height_cm: float | None = None
     dims_source: Literal["listing", "estimated", "unknown"] = "unknown"
+    link: Literal["product", "listing", "none"] = "product"  # is `url` this exact product's page?
     image_url: str | None = None
     source: str = "web"
 

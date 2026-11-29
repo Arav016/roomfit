@@ -12,7 +12,7 @@ import logging
 from datetime import date
 
 from ..llm import create_message, ensure_not_refused, model_for, web_tools
-from .base import Product, ProductSearchError, SearchResult, to_cm
+from .base import Product, ProductSearchError, SearchResult, link_kind, to_cm
 
 log = logging.getLogger(__name__)
 
@@ -37,12 +37,15 @@ REPORT_TOOL = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["title", "retailer", "url", "price", "currency", "original_price", "deal_note",
-                                 "width", "depth", "height", "unit", "dims_source", "image_url"],
+                    "required": ["title", "retailer", "url", "url_kind", "price", "currency", "original_price",
+                                 "deal_note", "width", "depth", "height", "unit", "dims_source", "image_url"],
                     "properties": {
                         "title": {"type": "string"},
                         "retailer": {"type": "string"},
-                        "url": {"type": "string"},
+                        "url": {"type": "string", "description": "this exact product's own page"},
+                        "url_kind": {"type": "string", "enum": ["product", "listing"],
+                                     "description": "product = the page for this one item; listing = a search, "
+                                                    "category, brand or deals page showing many items"},
                         "price": {"type": "number", "description": "current price you saw on the page"},
                         "currency": {"type": "string"},
                         "original_price": {"type": ["number", "null"], "description": "pre-sale price if shown"},
@@ -64,7 +67,8 @@ SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide 
 - Only report dimensions you actually read for that exact product: on its product page, its spec sheet, or a search-result snippet from the retailer's own listing (dims_source "listing"). Never guess or use "typical" sizes. If you can't find them, use null and dims_source "unknown".
 - Report the overall assembled dimensions (including arms, legs and headboards), in the unit the page uses.
 - Report the price you actually saw. If a sale price and an original price are both shown, give both.
-- Prefer major retailers that ship to the shopper's country. Never invent products, prices or URLs."""
+- Link each product to its own page: the page for that exact item, such as walmart.com/ip/..., amazon.com/dp/..., target.com/p/..., bestbuy.com/site/....p, or a wayfair /pdp/ page. A search, category, brand or "deals" page is not a product page. Use product page URLs exactly as they appear in your search results. If you only have a listing page for an item, give it and set url_kind "listing".
+- Prefer major retailers that ship to the shopper's country. Never invent products, prices or URLs, and never build a URL yourself."""
 
 
 def search_web(category: str, description: str, budget: float | None, currency: str = "USD",
@@ -79,6 +83,7 @@ Shopper's budget: {budget_txt}. Include options up to {ceiling} (a few just over
 Fit in a real room is the priority, so:
 1. Search for current deals (e.g. "{category} Black Friday deal dimensions"). Search snippets often show the dimensions already; use them when they come from the retailer's own listing.
 2. Only open URLs that appeared in your search results (fetching any other URL fails). Open a page only when the snippet lacks the dimensions or the price. If a page is blocked, move on to another product.
+   If a deals or category page shows a product you want, search for that product by name to find its own page, and use that URL.
 3. Aim for a spread of sizes, including some compact options, so at least some are likely to fit a small room.
 4. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
 
@@ -127,6 +132,7 @@ def _parse(data: dict, currency: str) -> SearchResult:
                 depth_cm=to_cm(raw.get("depth"), unit),
                 height_cm=to_cm(raw.get("height"), unit),
                 dims_source=raw.get("dims_source", "unknown"),
+                link=link_kind(raw.get("url", "").strip(), raw.get("url_kind")),
                 image_url=raw.get("image_url"),
                 source="web",
             )

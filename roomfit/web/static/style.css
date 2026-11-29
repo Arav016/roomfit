@@ -230,6 +230,7 @@ button { cursor: pointer; }
 .tag-verdict { margin: 0; font-size: 14.5px; color: var(--ink); }
 .tag-budget { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--sale); }
 .tag-warn { margin: 4px 0 0; font-size: 13.5px; color: #8a5a00; }
+.tag-note { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-3); }
 .tag-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .tag-actions .btn { padding: 6px 11px; font-size: 13.5px; }
 .tag-actions a.btn-quiet { color: var(--ink-2); border-width: 1px; }

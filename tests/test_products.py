@@ -60,3 +60,28 @@ def test_web_search_parses_report_tool_and_separates_unknown_dims(monkeypatch):
     assert [p.title for p in res.products] == ["Oak desk"]
     assert res.products[0].width_cm == 119.9
     assert [p.title for p in res.without_dims] == ["Mystery desk"]
+
+
+def test_link_kind_tells_product_pages_from_listings():
+    from roomfit.products.base import link_kind
+    product = [
+        "https://www.walmart.com/ip/SAMSUNG-43-Class-Crystal-UHD/123456",
+        "https://www.amazon.com/SAMSUNG-Class-UN43U8000HFXZA/dp/B0ABC123",
+        "https://www.bestbuy.com/site/samsung-43-class-u8000h/6578901.p?skuId=6578901",
+        "https://www.target.com/p/samsung-43-tv/-/A-123",
+        "https://www.wayfair.com/furniture/pdp/daylon-desk-w001234.html",
+        "https://www.ikea.com/us/en/p/micke-desk-white-80354276/",
+        "https://www.aosom.com/item/sleek-desk~836-123.html",
+    ]
+    listing = [
+        "https://www.walmart.com/search?q=samsung+tv",
+        "https://www.amazon.com/s?k=samsung+43+tv",
+        "https://www.wayfair.com/furniture/sb2/computer-desks-on-sale-c1780384-a69138~8.html",
+        "https://www.bestbuy.com/site/promo/tv-deals",
+        "https://www.samsung.com/us/televisions-home-theater/tvs/all-tvs/",
+        "https://www.aosom.com/black-friday-deals/",
+    ]
+    assert all(link_kind(u) == "product" for u in product), [u for u in product if link_kind(u) != "product"]
+    assert all(link_kind(u) == "listing" for u in listing), [u for u in listing if link_kind(u) != "listing"]
+    assert link_kind("https://shop.example/thing-123", claimed="listing") == "listing"
+    assert link_kind("") == "none"

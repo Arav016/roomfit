@@ -357,7 +357,7 @@ class Session:
 
 def _product_row(p: Product, budget_text: str) -> dict:
     return {
-        "product_id": p.id, "title": p.title, "retailer": p.retailer, "url": p.url,
+        "product_id": p.id, "title": p.title, "retailer": p.retailer, "url": p.url, "link": p.link,
         "price": p.price, "currency": p.currency, "original_price": p.original_price,
         "discount_pct": p.discount_pct(), "deal_note": p.deal_note, "dimensions": p.dims_text(),
         "budget": budget_text, "source": p.source,

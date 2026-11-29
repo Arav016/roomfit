@@ -136,7 +136,10 @@ async function placeLayout(layoutId, card) {
   $("proposalText").textContent = `${price}${sentence(meta.fit?.summary || "")}`;
   const link = $("proposalLink");
   link.hidden = !card?.url;
-  if (card?.url) link.href = card.url;
+  if (card?.url) {
+    link.href = card.url;
+    link.textContent = card.link === "listing" ? "Open the listing" : "View deal";
+  }
   $("proposal").hidden = false;
 }
 
@@ -209,11 +212,15 @@ function tagFor(card) {
     actions.append(b);
   }
   if (card.url) {
-    const a = el("a", "btn btn-quiet", "View deal");
+    const listing = card.link === "listing";
+    const a = el("a", "btn btn-quiet", listing ? "Open the listing" : "View deal");
     a.href = card.url; a.target = "_blank"; a.rel = "noopener noreferrer";
     actions.append(a);
   }
   if (actions.children.length) t.append(actions);
+  if (card.link === "listing") {
+    t.append(el("p", "tag-note", `This link opens the ${card.retailer || "store"} page where I found it, not the product's own page.`));
+  }
   return t;
 }
 
