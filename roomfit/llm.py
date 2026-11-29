@@ -113,9 +113,15 @@ def model_for(role: Role) -> str:
     return {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model}.get(role, s.agent_model)
 
 
-def web_tools(model: str, search_uses: int, fetch_uses: int, max_content_tokens: int) -> list[dict]:
-    """Web search + fetch tool definitions in the newest version the model supports."""
-    dynamic = model.startswith(DYNAMIC_WEB_TOOL_MODELS)
+def web_tools(model: str, search_uses: int, fetch_uses: int, max_content_tokens: int,
+              dynamic: bool = False) -> list[dict]:
+    """Web search + fetch tool definitions.
+
+    The dynamic-filtering versions have the model drive searches from code. For deal
+    hunting that wasted the search budget (the same query re-run while its filtering
+    code failed) and skipped opening product pages, so the plain tools are the default.
+    """
+    dynamic = dynamic and model.startswith(DYNAMIC_WEB_TOOL_MODELS)
     search_t = "web_search_20260209" if dynamic else "web_search_20250305"
     fetch_t = "web_fetch_20260209" if dynamic else "web_fetch_20250910"
     tools = []

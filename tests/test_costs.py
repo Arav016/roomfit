@@ -15,7 +15,9 @@ def test_web_tool_versions_follow_the_model():
     haiku = {t["type"] for t in llm.web_tools("claude-haiku-5-5", 5, 6, 12000)}
     assert haiku == {"web_search_20250305", "web_fetch_20250910"}
     sonnet = {t["type"] for t in llm.web_tools("claude-sonnet-5-5", 5, 6, 12000)}
-    assert sonnet == {"web_search_20260209", "web_fetch_20260209"}
+    assert sonnet == {"web_search_20250305", "web_fetch_20250910"}  # plain tools by default
+    dynamic = {t["type"] for t in llm.web_tools("claude-sonnet-5-5", 5, 6, 12000, dynamic=True)}
+    assert dynamic == {"web_search_20260209", "web_fetch_20260209"}
     fetch = next(t for t in llm.web_tools("claude-haiku-5-5", 0, 6, 12000))
     assert fetch["name"] == "web_fetch" and fetch["max_content_tokens"] == 12000
 

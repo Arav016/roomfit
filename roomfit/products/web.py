@@ -156,7 +156,7 @@ Find up to {max_results} {category} products currently for sale that match: "{de
 
 How to search well:
 1. Put the price limit and the kind of product in your queries, e.g. {query_hint}, or the same with a retailer name. Generic "Black Friday deals" searches mostly return expensive items, so avoid them. If the budget implies a size (a TV under $150 is usually 24-43 inches), search for those sizes directly.
-2. Search snippets often show the dimensions already; use them when they come from the retailer's own listing. Only open URLs that appeared in your search results (fetching any other URL fails), and only when the snippet lacks the dimensions or the price. If a page is blocked, move on.
+2. Search snippets sometimes show the dimensions; use them when they come from the retailer's own listing. Otherwise open the product pages of your best 3-5 candidates (web_fetch) and read the dimensions and price there. Only open URLs that appeared in your search results (fetching any other URL fails). If a page is blocked, try the maker's spec page for that model number, or move on.
 3. If a deals or category page shows a product you want, search for that product by name or model number to find its own page, and use that URL.
 4. Prefer a spread of sizes within budget, including compact ones, so some are likely to fit a small room.
 5. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
