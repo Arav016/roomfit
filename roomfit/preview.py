@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 PICKER_MODEL = "claude-haiku-5-5"
 DEFAULT_IMAGE_MODEL = "google/gemini-3.1-flash-image"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
-PICTURE_ESTIMATE = 0.06  # headroom per picture until the real cost comes back
+PICTURE_ESTIMATE = 0.08  # headroom per picture; a Gemini 3.1 Flash Image picture measured $0.068
 
 _lock = threading.Lock()
 
