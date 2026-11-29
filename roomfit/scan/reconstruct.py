@@ -152,6 +152,8 @@ def _frame_content(frames: list[Frame]) -> list[dict]:
 def _ask(messages: list[dict]):
     msg = create_message(
         "scan",
+        stream=True,  # a long call; streaming keeps the gateway connection alive
+        max_retries=1,  # a retried scan pays again for the whole video
         max_tokens=20000,
         system=SYSTEM,
         messages=messages,

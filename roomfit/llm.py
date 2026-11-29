@@ -133,30 +133,43 @@ def web_tools(model: str, search_uses: int, fetch_uses: int, max_content_tokens:
     return tools
 
 
-def create_message(role: Role = "agent", **kwargs: Any):
+def create_message(role: Role = "agent", *, stream: bool = False, max_retries: int | None = None, **kwargs: Any):
     """messages.create for a role (agent / search / scan), with usage tracking.
 
     Adds the server-side refusal fallback on models that support it. If a proxy
     in between rejects the fallback beta, retries once without it and stops
     sending it.
+
+    stream=True streams the response and returns the final message. Use it for
+    long calls: the Sprites gateway drops a request that sends nothing back for
+    about two minutes, and a stream keeps the connection busy.
     """
     global _fallbacks_supported
     from .budget import guard
     guard()  # raises BudgetExceeded once today's hard cap is used up
     client = get_client()
+    if max_retries is not None:
+        client = client.with_options(max_retries=max_retries)
     s = get_settings()
     kwargs.setdefault("model", model_for(role))
+
+    def call(api, **extra):
+        if stream:
+            with api.stream(**extra, **kwargs) as st:
+                return st.get_final_message()
+        return api.create(**extra, **kwargs)
+
     msg = None
     if s.fallbacks and _fallbacks_supported and kwargs["model"].startswith(FALLBACK_MODELS):
         try:
-            msg = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
+            msg = call(client.beta.messages, betas=[FALLBACK_BETA], fallbacks="default")
         except anthropic.BadRequestError as exc:
             if "fallback" not in str(exc).lower() and "beta" not in str(exc).lower():
                 raise
             log.warning("Server-side fallbacks rejected (%s); continuing without them", exc)
             _fallbacks_supported = False
     if msg is None:
-        msg = client.messages.create(**kwargs)
+        msg = call(client.messages)
     try:
         from .usage import record
         record(role, kwargs["model"], msg)

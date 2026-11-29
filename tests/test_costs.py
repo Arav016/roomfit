@@ -45,6 +45,37 @@ def test_fallbacks_only_on_models_that_support_them(monkeypatch):
     assert usage.summary()["by_role"]["search"] > 0
 
 
+def test_long_calls_stream_and_still_count(monkeypatch):
+    calls, retries = [], []
+
+    class Stream:
+        def __init__(self, kw):
+            self.kw = kw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get_final_message(self):
+            return SimpleNamespace(model=self.kw["model"], stop_reason="end_turn", content=[],
+                                   usage=SimpleNamespace(input_tokens=30_000, output_tokens=8_000))
+
+    class Msgs(_FakeMessages):
+        def stream(self, **kw):
+            self.calls.append(kw)
+            return Stream(kw)
+
+    fake = SimpleNamespace(messages=Msgs(calls), beta=SimpleNamespace(messages=Msgs(calls)))
+    fake.with_options = lambda **kw: (retries.append(kw), fake)[1]
+    monkeypatch.setattr(llm, "get_client", lambda: fake)
+    llm.create_message("scan", stream=True, max_retries=1, max_tokens=10, messages=[])
+    assert calls[-1]["fallbacks"] == "default" and "stream" not in calls[-1]
+    assert retries == [{"max_retries": 1}]
+    assert usage.summary()["by_role"]["scan"] > 0.1
+
+
 def test_cost_estimate():
     u = SimpleNamespace(input_tokens=1_000_000, output_tokens=0,
                         server_tool_use=SimpleNamespace(web_search_requests=10, web_fetch_requests=2))
