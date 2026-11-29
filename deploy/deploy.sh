@@ -19,7 +19,8 @@ fi
 sprite use "${ORG_FLAG[@]}" "$NAME"
 
 echo "==> Uploading code (git HEAD)"
-git archive --format=tar HEAD | sprite exec --stdin -- bash -c 'mkdir -p ~/roomfit && tar -x -C ~/roomfit'
+# Clear old code first so deleted files don't linger; .env, .venv and data/ are kept.
+git archive --format=tar HEAD | sprite exec --stdin -- bash -c   'mkdir -p ~/roomfit && cd ~/roomfit && rm -rf roomfit tests deploy && tar -x -C ~/roomfit'
 
 if [ -f .env.sprite ]; then
   echo "==> Uploading .env.sprite as the Sprite's .env"
