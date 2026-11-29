@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 MAX_CONTINUATIONS = 3
 # Cost caps: each search is $0.01 and every fetched page is billed as input tokens.
-SEARCH_USES = 5
+SEARCH_USES = 8
 FETCH_USES = 8
 MAX_PAGE_TOKENS = 12000
 
@@ -141,19 +141,24 @@ SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide 
 
 def search_web(category: str, description: str, budget: float | None, currency: str = "USD",
                tolerance: float = 0.15, max_results: int = 8, country: str = "US") -> SearchResult:
-    ceiling = f"{currency} {budget * (1 + tolerance):,.0f}" if budget else "any price"
-    budget_txt = f"{currency} {budget:,.0f}" if budget else "no fixed budget"
-    prompt = f"""Today is {date.today():%A %B %d, %Y}: Black Friday / Cyber Monday sale season.
+    if budget:
+        price_rule = (f"The shopper's budget is {currency} {budget:,.0f}. Look for products that cost that or less "
+                      f"right now. A near miss up to {currency} {budget * (1 + tolerance):,.0f} is worth including "
+                      f"(they'll be told it's over budget), but anything pricier is useless to them.")
+        query_hint = f'"{description} under ${budget:,.0f}"' if currency == "USD" else f'"{description} under {budget:,.0f}"'
+    else:
+        price_rule, query_hint = "There's no fixed budget.", f'"{description} deal"'
+    prompt = f"""Today is {date.today():%A %B %d, %Y}: Black Friday / Cyber Monday sale season. Shipping to: {country}.
 
 Find up to {max_results} {category} products currently for sale that match: "{description}".
-Shopper's budget: {budget_txt}. Include options up to {ceiling} (a few just over budget are useful, the shopper will be told clearly that they're over). Shipping to: {country}.
+{price_rule}
 
-Fit in a real room is the priority, so:
-1. Search for current deals (e.g. "{category} Black Friday deal dimensions"). Search snippets often show the dimensions already; use them when they come from the retailer's own listing.
-2. Only open URLs that appeared in your search results (fetching any other URL fails). Open a page only when the snippet lacks the dimensions or the price. If a page is blocked, move on to another product.
-   If a deals or category page shows a product you want, search for that product by name to find its own page, and use that URL.
-3. Aim for a spread of sizes, including some compact options, so at least some are likely to fit a small room.
-4. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
+How to search well:
+1. Put the price limit and the kind of product in your queries, e.g. {query_hint}, or the same with a retailer name. Generic "Black Friday deals" searches mostly return expensive items, so avoid them. If the budget implies a size (a TV under $150 is usually 24-43 inches), search for those sizes directly.
+2. Search snippets often show the dimensions already; use them when they come from the retailer's own listing. Only open URLs that appeared in your search results (fetching any other URL fails), and only when the snippet lacks the dimensions or the price. If a page is blocked, move on.
+3. If a deals or category page shows a product you want, search for that product by name or model number to find its own page, and use that URL.
+4. Prefer a spread of sizes within budget, including compact ones, so some are likely to fit a small room.
+5. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
 
     model = model_for("search")
     tools = web_tools(model, SEARCH_USES, FETCH_USES, MAX_PAGE_TOKENS) + [REPORT_TOOL]
