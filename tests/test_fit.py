@@ -154,3 +154,38 @@ def test_low_furniture_can_go_under_a_mounted_tv_but_tall_cannot():
     tall = check_fit(room, ItemSpec("Shelf", 280, 35, 180, "bookshelf"))
     if tall.placement and tall.placement.wall == "north":
         assert not tall.placement.rect.overlaps(room.get("tv").rect)
+
+
+def test_tv_is_only_offered_where_you_can_watch_it_from_bed():
+    import math
+    room = _sample()
+    r = check_fit(room, ItemSpec("43in TV", 96, 16, 61, "tv"))
+    bed = room.get("s_bed")
+    seat = (bed.rect.center[0], bed.rect.center[1] + bed.d * .3)  # sitting up against the headboard
+    for opt in [r] + r.options:
+        cx, cy = opt.placement.rect.center
+        vx, vy = cx - seat[0], cy - seat[1]
+        angle = math.degrees(math.acos((vx * 0 + vy * -1) / math.hypot(vx, vy)))  # bed faces south
+        assert angle <= 40, f"{opt.label} is {angle:.0f} degrees off to the side"
+        assert opt.placement.wall != "east" and opt.placement.wall != "west"
+
+
+def test_tv_offers_more_than_one_way_to_place_it():
+    room = _sample()
+    r = check_fit(room, ItemSpec("43in TV", 96, 16, 61, "tv"))
+    labels = [r.label] + [o.label for o in r.options]
+    assert "Mounted on the wall" in labels and "On a new TV stand" in labels
+    stand_opt = next(o for o in [r] + r.options if o.companion)
+    stand, where = stand_opt.companion
+    assert stand.width >= 80 and where.facing == "north"  # it faces the bed
+    after = apply_result(room, stand_opt, "TV")
+    assert after.get("__new__").support == "__new_stand__" and after.get("__new__").z == stand.height
+    d = r.to_dict(room)
+    assert d["options"] and d["options"][0]["label"]
+
+
+def test_a_tv_stand_on_its_own_must_face_the_bed():
+    room = _sample()
+    r = check_fit(room, ItemSpec("TV stand", 110, 40, 55, "tv_stand"))
+    assert r.status != "does_not_fit"
+    assert r.placement.facing == "north"
