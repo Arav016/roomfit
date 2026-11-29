@@ -455,36 +455,74 @@ function tagFor(card) {
 }
 
 // ---- a picture of the deal in your real room, made from a frame of your scan video
+// The widest view first; "Show another angle" paints the same item into another part of the video.
+let photoState = null;
+
 async function showPhoto(layoutId, card) {
-  const d = $("photoDialog");
+  photoState = { layoutId, card, made: [], more: false, view: 0 };
   $("photoTitle").textContent = card.title;
-  $("photoImg").hidden = true;
-  $("photoImg").removeAttribute("src");
+  $("photoAngles").replaceChildren();
+  if (!$("photoDialog").open) $("photoDialog").showModal();
+  await photoView(0);
+}
+
+async function photoView(view) {
+  const st = photoState;
+  const fresh = !st.made.includes(view);
   $("photoMsg").className = "photo-msg";
-  $("photoMsg").textContent = "Finding the frame of your video that shows the spot, then painting it in. This takes about half a minute.";
-  $("photoWorking").hidden = false;
-  if (!d.open) d.showModal();
+  if (fresh) {
+    $("photoImg").hidden = true;
+    $("photoWorking").hidden = false;
+    $("photoMsg").textContent = view === 0
+      ? "Finding the widest view of that spot in your video, then painting it in. This takes about half a minute."
+      : "Painting the same piece into another part of your video. This takes about half a minute.";
+    $("photoAngles").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  }
   try {
-    const r = await api(`/api/layouts/${layoutId}/photo`, { method: "POST" });
+    const r = await api(`/api/layouts/${st.layoutId}/photo?view=${view}`, { method: "POST" });
+    if (photoState !== st) return;  // closed or reopened for another deal meanwhile
     if (r.error) {
       $("photoMsg").className = "photo-msg is-error";
       $("photoMsg").textContent = r.error;
       return;
     }
+    Object.assign(st, { made: r.made, more: r.more, view });
     const img = $("photoImg");
     img.onload = () => {
       img.hidden = false;
       $("photoMsg").textContent = "An image model painted this into a frame of your video, so it shows the look, not exact measurements. The fit check is what's measured.";
     };
-    img.alt = `${card.title} pictured in your room`;
+    img.alt = `${st.card.title} pictured in your room, view ${view + 1}`;
     img.src = r.url;
   } catch (err) {
     $("photoMsg").className = "photo-msg is-error";
     $("photoMsg").textContent = `That didn't work: ${err.message}`;
   } finally {
     $("photoWorking").hidden = true;
+    if (photoState === st) renderAngles();
   }
 }
+
+function renderAngles() {
+  const st = photoState, box = $("photoAngles");
+  box.replaceChildren();
+  if (st.made.length > 1) {
+    st.made.forEach((v) => {
+      const b = el("button", "btn btn-quiet btn-small", `View ${v + 1}`);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(v === st.view));
+      b.addEventListener("click", () => photoView(v));
+      box.append(b);
+    });
+  }
+  if (st.more) {
+    const b = el("button", "btn btn-tape btn-small", "Show another angle");
+    b.type = "button";
+    b.addEventListener("click", () => photoView(Math.max(...st.made) + 1));
+    box.append(b);
+  }
+}
+$("photoDialog").addEventListener("close", () => { photoState = null; });
 $("photoClose").addEventListener("click", () => $("photoDialog").close());
 
 function renderCards(cards) {

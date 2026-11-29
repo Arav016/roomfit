@@ -2,11 +2,12 @@
 
 The 3D model says whether something fits. This shows what it would look like:
 
-1. Pick the frame from the scan video that best shows the spot where the item goes.
-   Claude (Haiku, cheap) compares the frames with the layout plan and says which one,
-   and where in that photo the item belongs.
-2. An image-editing model (through OpenRouter) adds the product to that photo,
-   at that spot, at real size, leaving the rest of the room as it is.
+1. Find the frames of the scan video that show the spot where the item goes: the widest
+   view of the room first, then other angles. Claude (Haiku, cheap) compares the frames with
+   the layout plan and says which, and where in each photo the item belongs.
+2. An image-editing model (through OpenRouter) adds the product to the widest view, at that
+   spot, at real size, leaving the rest of the room as it is. Another angle is painted only when
+   asked for, matching the first picture so both show the same piece.
 
 The picture is an illustration, not a measurement: the fit verdict always comes from fit.py.
 Pictures cost real money (OpenRouter credits), so they have their own small daily caps,
@@ -115,24 +116,28 @@ def _b64(data: bytes) -> str:
     return base64.standard_b64encode(data).decode()
 
 
+MAX_VIEWS = 3
+VIEW_PROPS = {
+    "frame": {"type": "integer", "description": "number of the photo"},
+    "where_in_photo": {"type": "string",
+                       "description": "where the new item goes in that photo, in photo terms: which wall or piece "
+                                      "of furniture it is next to or on, and which part of the image"},
+    "size_reference": {"type": "string",
+                       "description": "something visible near the spot whose real size helps scale the item, with "
+                                      "that size, e.g. 'the desk beside it, about 75 cm high'"},
+}
 PICK_SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "required": ["frame", "visible", "where_in_photo", "size_reference"],
-    "properties": {
-        "frame": {"type": "integer", "description": "number of the photo that best shows the spot"},
-        "visible": {"type": "boolean", "description": "false if no photo shows the spot clearly"},
-        "where_in_photo": {"type": "string",
-                           "description": "where the new item goes in that photo, in photo terms: which wall or "
-                                          "piece of furniture it is next to or on, and which part of the image"},
-        "size_reference": {"type": "string",
-                           "description": "something visible next to the spot whose real size helps scale the "
-                                          "item, with that size, e.g. 'the desk beside it, about 75 cm high'"},
-    },
+    "type": "object", "additionalProperties": False, "required": ["views"],
+    "properties": {"views": {
+        "type": "array",
+        "description": f"up to {MAX_VIEWS} photos in which the spot is clearly visible, best first; empty if none",
+        "items": {"type": "object", "additionalProperties": False, "required": list(VIEW_PROPS),
+                  "properties": VIEW_PROPS}}},
 }
 
 
-def pick_frame(frames: list[Path], plan_png: bytes, item: str, where: str) -> dict:
-    """Which photo shows the spot, and where in it the item goes. One cheap Haiku call."""
+def pick_views(frames: list[Path], plan_png: bytes, item: str, where: str) -> list[dict]:
+    """The photos that show the spot, widest view first, and where in each the item goes. One cheap Haiku call."""
     content: list[dict] = [
         {"type": "text", "text": f"This is the floor plan of a room. The new item, \"{item}\", is the orange box: "
                                  f"{where}."},
@@ -144,17 +149,25 @@ def pick_frame(frames: list[Path], plan_png: bytes, item: str, where: str) -> di
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": _b64(_jpeg(Image.open(f), 448, 70))}})
     content.append({"type": "text", "text": (
-        "Pick the photo that best shows the empty spot where the new item would go: the spot itself and the "
-        "furniture around it in view, not too close up, and not blurry. Match the photos to the plan by the "
-        "furniture you can see. Say where in that photo the item goes, in terms of what's visible in it, and give "
-        "a nearby size reference. If no photo shows that spot, set visible to false.")})
-    msg = create_message("agent", model=PICKER_MODEL, max_tokens=1500, messages=[{"role": "user", "content": content}],
+        f"Find up to {MAX_VIEWS} photos in which the empty spot where the new item would go is clearly visible. "
+        "Match the photos to the plan by the furniture you can see. Put first the photo that shows the most of the "
+        "room while the spot is still clearly in it: a wide view from across the room, not a close-up. Then photos "
+        "that show the spot from other directions, so together they show the item from around the room. Skip "
+        "blurry photos and near-duplicates. For each, say where in that photo the item goes, in terms of what's "
+        "visible in it, and give a nearby size reference. If no photo shows the spot, return no views.")})
+    msg = create_message("agent", model=PICKER_MODEL, max_tokens=2500, messages=[{"role": "user", "content": content}],
                          output_config={"format": {"type": "json_schema", "schema": PICK_SCHEMA}})
     ensure_not_refused(msg)
-    out = json.loads(text_of(msg))
-    if not out.get("visible") or not 0 <= int(out.get("frame", -1)) < len(frames):
+    views, seen = [], set()
+    for v in json.loads(text_of(msg)).get("views") or []:
+        f = v.get("frame")
+        if isinstance(f, int) and 0 <= f < len(frames) and f not in seen:
+            seen.add(f)
+            views.append({"frame": f, "where_in_photo": str(v.get("where_in_photo", "")),
+                          "size_reference": str(v.get("size_reference", ""))})
+    if not views:
         raise PreviewError("None of the frames from your video shows that spot well enough to picture it there.")
-    return out
+    return views[:MAX_VIEWS]
 
 
 # --- painting the item in ----------------------------------------------------------
@@ -197,8 +210,12 @@ def _aspect(img: Image.Image) -> str:
 
 
 def paint(frame: Path, item: dict, where_in_photo: str, size_reference: str,
-          product_jpeg: bytes | None) -> tuple[bytes, float]:
-    """Add the item to the photo. Returns the new picture (JPEG) and what it cost (USD)."""
+          product_jpeg: bytes | None, same_as: bytes | None = None) -> tuple[bytes, float]:
+    """Add the item to the photo. Returns the new picture (JPEG) and what it cost (USD).
+
+    ``same_as``: a picture already made of this item in this room, from another angle. The new one
+    must show the very same item, so the views agree.
+    """
     base, auth = _openrouter()
     photo = Image.open(frame)
     dims = f"{item['width']:.0f} cm wide, {item['depth']:.0f} cm deep and {item['height']:.0f} cm tall"
@@ -209,11 +226,14 @@ def paint(frame: Path, item: dict, where_in_photo: str, size_reference: str,
         "It must look like it's really there: same camera angle and lens, same lighting, colour and shadows, "
         "standing on the floor or the furniture properly. Keep everything else in the photo exactly as it is; "
         "don't move, remove or restyle anything else, and don't add anything else."
-        + (" The second image shows the product: match its shape, colour and material." if product_jpeg else ""))
+        + (" The next image shows the product: match its shape, colour and material." if product_jpeg else "")
+        + (" The last image shows this same item already placed in this room, seen from another angle: it must be "
+           "exactly the same item, the same shape, colour, material and size." if same_as else ""))
     content = [{"type": "text", "text": prompt},
                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_b64(_jpeg(photo, 1280))}"}}]
-    if product_jpeg:
-        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_b64(product_jpeg)}"}})
+    for extra in (product_jpeg, same_as):
+        if extra:
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_b64(_jpeg(Image.open(io.BytesIO(extra)), 1024))}"}})
     body = {"model": os.environ.get("ROOMFIT_IMAGE_MODEL", DEFAULT_IMAGE_MODEL),
             "messages": [{"role": "user", "content": content}],
             "modalities": ["image", "text"],
@@ -240,33 +260,59 @@ def paint(frame: Path, item: dict, where_in_photo: str, size_reference: str,
 
 # --- the whole thing -------------------------------------------------------------------
 
-def preview_path(layout_id: str) -> Path:
-    return store.layout_png_path(layout_id).with_suffix(".photo.jpg")
+def preview_path(layout_id: str, view: int = 0) -> Path:
+    """Picture number ``view`` of this layout (0 is the widest view)."""
+    return store.layout_png_path(layout_id).with_suffix(".photo.jpg" if view == 0 else f".photo{view}.jpg")
 
 
-def make_preview(layout_id: str, owner: str) -> dict:
-    """Make (once) the photo of this layout's item in the owner's real room."""
+def photo_url(layout_id: str, view: int) -> str:
+    return f"/photos/{layout_id}.jpg" if view == 0 else f"/photos/{layout_id}/{view}.jpg"
+
+
+def _info(layout_id: str, photo: dict, view: int, cost: float | None = None) -> dict:
+    views = photo.get("views") or []
+    made = [v for v in range(max(len(views), 1)) if preview_path(layout_id, v).exists()]
+    out = {"url": photo_url(layout_id, view), "view": view, "made": made, "more": len(made) < len(views),
+           "where": (views[view]["where_in_photo"] if view < len(views) else photo.get("where", ""))}
+    if cost is not None:
+        out["cost_usd"] = round(cost, 4)
+    return out
+
+
+def make_preview(layout_id: str, owner: str, view: int = 0) -> dict:
+    """Make (once) picture number ``view`` of this layout's item in the owner's real room.
+
+    View 0 is the widest view of the spot. Each later view shows the same item from another part of the
+    video, painted to match the first picture.
+    """
     meta = store.load_layout_meta(layout_id)
     if meta is None or meta.get("owner") != owner:
         raise PreviewError("That layout isn't yours.")
-    out = preview_path(layout_id)
-    if out.exists():
-        return meta.get("photo") or {}
+    photo = meta.get("photo") or {}
+    if preview_path(layout_id, view).exists():
+        return _info(layout_id, photo, view)
     item = meta.get("item")
     if not item:
         raise PreviewError("This layout is from before room pictures existed. Ask for it again to picture it.")
+    if view > 0 and not preview_path(layout_id, 0).exists():
+        raise PreviewError("Make the first picture before another angle.")
     frames = room_frames(meta["room_id"], owner)
     if not frames:
         raise PreviewError("Room pictures need a room you scanned from a video; the sample room has none.")
-    where = (meta.get("fit") or {}).get("summary", "")
-    pick = pick_frame(frames, store.layout_png_path(layout_id).read_bytes(), item["name"], where)
-    jpeg, cost = paint(frames[int(pick["frame"])], item, pick["where_in_photo"], pick["size_reference"],
-                       _product_image(meta.get("image_url")))
+    if not photo.get("views"):
+        where = (meta.get("fit") or {}).get("summary", "")
+        photo = {"views": pick_views(frames, store.layout_png_path(layout_id).read_bytes(), item["name"], where),
+                 "model": os.environ.get("ROOMFIT_IMAGE_MODEL", DEFAULT_IMAGE_MODEL), "cost_usd": 0.0}
+    if view >= len(photo["views"]):
+        raise PreviewError("No other part of your video shows that spot clearly.")
+    v = photo["views"][view]
+    same_as = preview_path(layout_id, 0).read_bytes() if view > 0 else None
+    jpeg, cost = paint(frames[v["frame"]], item, v["where_in_photo"], v["size_reference"],
+                       _product_image(meta.get("image_url")), same_as)
     _record(owner, cost)
-    out.write_bytes(jpeg)
-    info = {"frame": int(pick["frame"]), "where": pick["where_in_photo"], "cost_usd": round(cost, 4),
-            "model": os.environ.get("ROOMFIT_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)}
-    meta["photo"] = info
+    preview_path(layout_id, view).write_bytes(jpeg)
+    photo["cost_usd"] = round(photo.get("cost_usd", 0.0) + cost, 4)
+    meta["photo"] = photo
     (store.layout_png_path(layout_id).with_suffix(".json")).write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    log.info("room picture for %s: frame %s, $%.4f", layout_id, info["frame"], cost)
-    return info
+    log.info("room picture %s view %s: frame %s, $%.4f", layout_id, view, v["frame"], cost)
+    return _info(layout_id, photo, view, cost)

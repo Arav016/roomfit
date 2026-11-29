@@ -39,12 +39,16 @@ def _fake_models(monkeypatch, calls: dict):
     def fake_claude(*a, **kw):
         calls["claude"] = calls.get("claude", 0) + 1
         return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps({
-            "frame": 2, "visible": True, "where_in_photo": "against the right-hand wall, lower middle",
-            "size_reference": "the bed beside it, about 60 cm high"}))])
+            "views": [{"frame": 2, "where_in_photo": "against the right-hand wall, lower middle",
+                       "size_reference": "the bed beside it, about 60 cm high"},
+                      {"frame": 9, "where_in_photo": "nonsense frame", "size_reference": ""},
+                      {"frame": 0, "where_in_photo": "far left, beside the bed",
+                       "size_reference": "the bed, about 60 cm high"}]}))])
 
     def fake_post(url, json=None, headers=None, timeout=None):
         calls["paint"] = calls.get("paint", 0) + 1
         calls["body"] = json
+        calls.setdefault("bodies", []).append(json)
         picture = base64.b64encode(_jpeg((10, 20, 30))).decode()
         return SimpleNamespace(status_code=200, text="", json=lambda: {
             "choices": [{"message": {"images": [{"image_url": {"url": f"data:image/png;base64,{picture}"}}]}}],
@@ -68,7 +72,8 @@ def test_picture_of_a_deal_in_your_own_room(monkeypatch, bedroom):
     lid = _scanned_room(bedroom, a.cookies["rf_owner"])
 
     r = a.post(f"/api/layouts/{lid}/photo").json()
-    assert r["url"] == f"/photos/{lid}.jpg" and r["frame"] == 2 and r["cost_usd"] == 0.021
+    assert r["url"] == f"/photos/{lid}.jpg" and r["view"] == 0 and r["cost_usd"] == 0.021
+    assert r["made"] == [0] and r["more"]  # another angle is on offer (a made-up frame number was dropped)
     # The frame the picker chose went to the image model, with the item's real size and the spot.
     prompt = calls["body"]["messages"][0]["content"][0]["text"]
     assert "120 cm wide" in prompt and "right-hand wall" in prompt and "60 cm high" in prompt
@@ -78,13 +83,22 @@ def test_picture_of_a_deal_in_your_own_room(monkeypatch, bedroom):
     a.post(f"/api/layouts/{lid}/photo")
     assert calls["claude"] == 1 and calls["paint"] == 1
 
+    # Another angle: a different frame, painted to match the first picture (sent along as the last image).
+    r2 = a.post(f"/api/layouts/{lid}/photo?view=1").json()
+    assert r2["url"] == f"/photos/{lid}/1.jpg" and r2["made"] == [0, 1] and not r2["more"]
+    second = calls["bodies"][-1]["messages"][0]["content"]
+    assert "far left, beside the bed" in second[0]["text"] and "same item" in second[0]["text"]
+    assert len(second) == 3 and calls["claude"] == 1  # the frames were picked once
+    assert a.get(r2["url"]).status_code == 200
+    assert "No other part" in a.post(f"/api/layouts/{lid}/photo?view=2").json()["error"]
+
     # Someone else can't make it or see it.
     assert b.post(f"/api/layouts/{lid}/photo").status_code == 404
-    assert b.get(r["url"]).status_code == 404
+    assert b.get(r["url"]).status_code == 404 and b.get(r2["url"]).status_code == 404
 
     # Deleting the room deletes its pictures.
     a.delete(f"/api/rooms/{bedroom.id}")
-    assert not preview.preview_path(lid).exists()
+    assert not preview.preview_path(lid).exists() and not preview.preview_path(lid, 1).exists()
 
 
 def test_pictures_have_their_own_daily_limit(monkeypatch, bedroom):

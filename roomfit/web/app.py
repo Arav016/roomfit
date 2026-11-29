@@ -345,33 +345,43 @@ def layout_png(layout_id: str, owner: str = Depends(existing_owner)) -> FileResp
 
 
 @app.post("/api/layouts/{layout_id}/photo")
-def layout_photo(layout_id: str, owner: str = Depends(owner_id), level: str = Depends(tier)) -> dict:
-    """Picture this deal in your real room: one of your scan's frames, with the item painted in."""
+def layout_photo(layout_id: str, view: int = Query(0, ge=0, le=5), owner: str = Depends(owner_id),
+                 level: str = Depends(tier)) -> dict:
+    """Picture this deal in your real room. View 0 is the widest view; later views are other angles."""
     _layout_for(owner, layout_id)
-    url = f"/photos/{layout_id}.jpg"
-    if preview.preview_path(layout_id).exists():
-        return {"url": url, **preview.make_preview(layout_id, owner)}
+    if preview.preview_path(layout_id, view).exists():
+        return preview.make_preview(layout_id, owner, view)
     why = preview.blocked(owner, level) or budget.check(owner, level, 0.03)
     if why:
         return {"error": why, "paused": True, "tier": level}
     try:
         with keep_awake("roomfit-photo"), budget.spending_as(owner, level):
-            info = preview.make_preview(layout_id, owner)
+            return preview.make_preview(layout_id, owner, view)
     except (preview.PreviewError, budget.BudgetExceeded) as exc:
         return {"error": str(exc)}
     except LLMNotConfigured as exc:
         raise HTTPException(503, str(exc)) from exc
-    return {"url": url, **info}
+
+
+def _photo_file(owner: str, layout_id: str, view: int) -> FileResponse:
+    """A picture of your own room, so only you can open it."""
+    _layout_for(owner, layout_id)
+    p = preview.preview_path(layout_id, view)
+    if not p.exists():
+        raise HTTPException(404, "picture not found")
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/photos/{layout_id}.jpg")
 def photo_jpg(layout_id: str, owner: str = Depends(existing_owner)) -> FileResponse:
-    """A picture of your own room, so only you can open it."""
-    _layout_for(owner, layout_id)
-    p = preview.preview_path(layout_id)
-    if not p.exists():
+    return _photo_file(owner, layout_id, 0)
+
+
+@app.get("/photos/{layout_id}/{view}.jpg")
+def photo_view_jpg(layout_id: str, view: int, owner: str = Depends(existing_owner)) -> FileResponse:
+    if not 0 <= view <= 5:
         raise HTTPException(404, "picture not found")
-    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+    return _photo_file(owner, layout_id, view)
 
 
 @app.get("/api/layouts/{layout_id}")
