@@ -258,7 +258,7 @@ const CATEGORY = {
   lamp: "lamp", floor_lamp: "lamp", basket: "basket", bin: "basket", laundry_basket: "basket", hamper: "basket",
   tv: "tv", television: "tv", mirror: "mirror", wall_art: "frame", painting: "frame", clock: "frame",
   wall_shelf: "frame", floating_shelf: "frame", structure: "structure", built_in: "structure", column: "structure",
-  ottoman: "ottoman", pouf: "ottoman", whiteboard: "frame",
+  ottoman: "ottoman", pouf: "ottoman", whiteboard: "frame", booth: "sofa", bench: "ottoman",
 };
 
 function buildPiece(obj, palette) {
@@ -472,6 +472,12 @@ export class Maquette {
       m.scale.y = Math.max(keep / h, .001);
       m.position.y = u.z0 + keep / 2;
     });
+    for (const p of this.pieces?.values() || []) {
+      const u = p.group.userData;
+      if (!u.cutWith) continue;
+      const cut = u.cutWith.some((w) => near[w]);
+      p.group.scale.y = cut ? Math.min(1, NEAR_CUT / u.fullH) : 1;
+    }
   }
 
   tween(dur, step, opts = {}) {
@@ -624,6 +630,20 @@ export class Maquette {
     const g = buildPiece(o, palette);
     g.position.copy(this.P(o.x + o.w / 2, o.y + o.d / 2, o.z || 0));
     g.traverse((c) => { c.userData.objId = o.id; });
+    // Wall-mounted pieces would throw shadows over the cut-down walls onto the table.
+    if ((o.z || 0) > 0 && !o.support) g.traverse((c) => { c.castShadow = false; });
+    if (o.category === "structure") {
+      // Alcove walls and partitions joined to a wall get cut down with it, dollhouse style.
+      const t = 3, walls = [];
+      if (o.y <= t) walls.push("south");
+      if (o.y + o.d >= this.D - t) walls.push("north");
+      if (o.x <= t) walls.push("west");
+      if (o.x + o.w >= this.W - t) walls.push("east");
+      g.traverse((c) => { c.castShadow = false; });  // a full-height wall's shadow would cross the whole floor
+      g.userData.cutWith = walls;
+      g.userData.fullH = o.h;
+      this.nearKey = null;  // re-run the cutaway for the new piece
+    }
     this.room.add(g);
     const el = document.createElement("div");
     el.className = `obj3d ${cls}`;
