@@ -67,6 +67,8 @@ def record(role: str, model: str, msg: Any) -> dict:
             data[bucket][key] = round(data[bucket].get(key, 0.0) + est["usd"], 5)
         data["recent"] = (data["recent"] + [{"t": round(time.time()), "role": role, "model": served_by, **est}])[-50:]
         path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    from . import budget
+    budget.add(est["usd"])
     return est
 
 

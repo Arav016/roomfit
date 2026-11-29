@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import store
+from .budget import BudgetExceeded
 from .config import get_settings
 from .fit import FitChecker, ItemSpec, apply_result
 from .llm import create_message, ensure_not_refused, text_of
@@ -517,6 +518,8 @@ def run_agent(chat_key: str, user_text: str, owner: str | None = None) -> AgentR
                 out = sess.dispatch(call.name, dict(call.input))
                 results.append({"type": "tool_result", "tool_use_id": call.id,
                                 "content": json.dumps(out, ensure_ascii=False)})
+            except BudgetExceeded:
+                raise  # out of money for today: stop the whole turn, not just this tool
             except Exception as exc:  # report tool failures to the model instead of crashing the chat
                 log.exception("tool %s failed", call.name)
                 results.append({"type": "tool_result", "tool_use_id": call.id, "is_error": True,

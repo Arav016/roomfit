@@ -83,9 +83,21 @@ shown on the connector's page.
 Create `.env.sprite` in the repo root (it's gitignored). See [.env.example](.env.example) for all options:
 
 ```ini
-ROOMFIT_ACCESS_TOKEN=pick-a-long-random-string   # the URL will be public, so keep strangers out
+ROOMFIT_ACCESS_TOKEN=pick-a-long-random-string   # optional access code that lifts visitor limits
 ROOMFIT_PRODUCT_SOURCE=web
 ```
+
+The site is open to anyone, so Claude spend is capped per day (estimated at list prices, reset at
+midnight UTC):
+
+| Limit | Default | Setting |
+| --- | --- | --- |
+| Everyone together (hard ceiling) | $5.00 | `ROOMFIT_DAILY_CAP_USD` |
+| Visitors without a code, together | $3.50 | `ROOMFIT_PUBLIC_CAP_USD` |
+| One visitor without a code | $1.00 | `ROOMFIT_VISITOR_CAP_USD` |
+
+People with the access code skip the visitor limits and draw on what's left under the ceiling. Share
+it as a link, `https://<your-sprite>/?code=<code>`, and the page remembers it.
 
 ### 4. Deploy
 
@@ -95,7 +107,7 @@ ROOMFIT_PRODUCT_SOURCE=web
 
 This creates the sprite, streams the committed code into it (private repos work), installs
 dependencies, registers RoomFit as a Sprite service on port 8080, makes the URL public and
-prints it. Open the URL, enter your access token, and scan a room (or start with the sample
+prints it. Open the URL and scan a room (or start with the sample
 room).
 
 Logs: `sprite exec -- tail -f /.sprite/logs/services/roomfit.log`

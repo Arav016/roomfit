@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 
 from .. import store
+from ..budget import BudgetExceeded
 from ..sprite import keep_awake
 from .frames import IMAGE_EXTS, extract_keyframes, load_images
 from .reconstruct import reconstruct_room
@@ -52,6 +53,9 @@ def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = 
                     message=f"Done: {room.name}, about {room.width:.0f} x {room.depth:.0f} cm with "
                             f"{len(room.objects)} pieces of furniture.")
             return room.id
+        except BudgetExceeded as exc:
+            _status(job_id, state="error", paused=True, message=str(exc))
+            return None
         except Exception as exc:
             log.error("scan %s failed: %s\n%s", job_id, exc, traceback.format_exc())
             _status(job_id, state="error", message=f"Scan failed: {exc}")

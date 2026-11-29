@@ -141,6 +141,8 @@ def create_message(role: Role = "agent", **kwargs: Any):
     sending it.
     """
     global _fallbacks_supported
+    from .budget import guard
+    guard()  # raises BudgetExceeded once today's hard cap is used up
     client = get_client()
     s = get_settings()
     kwargs.setdefault("model", model_for(role))

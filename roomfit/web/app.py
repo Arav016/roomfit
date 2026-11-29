@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import store
+from .. import budget, store
 from ..agent import run_agent
 from ..config import get_settings
 from ..llm import LLMNotConfigured, Refused
@@ -47,14 +47,21 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 # --- access -------------------------------------------------------------
 
-def require_token(x_roomfit_token: str | None = Header(default=None), token: str | None = Query(default=None)):
-    """If ROOMFIT_ACCESS_TOKEN is set, every API call must carry it (keeps strangers off your credits)."""
+def _has_code(header: str | None, query: str | None) -> bool:
     expected = os.environ.get("ROOMFIT_ACCESS_TOKEN")
-    if not expected:
-        return
-    given = x_roomfit_token or token or ""
-    if not hmac.compare_digest(given, expected):
-        raise HTTPException(401, "Missing or wrong access token")
+    return bool(expected) and hmac.compare_digest(header or query or "", expected)
+
+
+def tier(x_roomfit_token: str | None = Header(default=None), token: str | None = Query(default=None)) -> str:
+    """Anyone can use RoomFit. An access code (ROOMFIT_ACCESS_TOKEN) only lifts the
+    visitor spending limits, up to the daily hard cap (see budget.py)."""
+    return "code" if _has_code(x_roomfit_token, token) else "public"
+
+
+def require_code(x_roomfit_token: str | None = Header(default=None), token: str | None = Query(default=None)):
+    """For the operator-only endpoints. Open when no code is configured (local dev)."""
+    if os.environ.get("ROOMFIT_ACCESS_TOKEN") and not _has_code(x_roomfit_token, token):
+        raise HTTPException(401, "Missing or wrong access code")
 
 
 def _cookie_owner(request: Request) -> str | None:
@@ -131,10 +138,16 @@ def health() -> dict:
     s = get_settings()
     return {"ok": True, "on_sprite": on_sprite(), "product_source": s.product_source,
             "models": {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model},
-            "auth_required": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN"))}
+            "codes_enabled": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN"))}
 
 
-@app.get("/api/usage", dependencies=[Depends(require_token)])
+@app.get("/api/allowance")
+def allowance(request: Request, level: str = Depends(tier)) -> dict:
+    """What this visitor may still spend today, and whether their access code worked."""
+    return budget.status(_cookie_owner(request), level)
+
+
+@app.get("/api/usage", dependencies=[Depends(require_code)])
 def usage() -> dict:
     """Estimated Claude spend so far, all visitors together (list prices; the Console is authoritative)."""
     from ..usage import summary
@@ -148,18 +161,18 @@ def _room_card(r: Room) -> dict:
             "source": r.source, "created_at": r.created_at, "shared": r.id == SAMPLE_ID}
 
 
-@app.get("/api/rooms", dependencies=[Depends(require_token)])
+@app.get("/api/rooms")
 def rooms(owner: str = Depends(owner_id)) -> list[dict]:
     """Your own rooms, newest first, then the shared sample."""
     return [_room_card(r) for r in store.list_rooms(owner)] + [_room_card(sample_bedroom())]
 
 
-@app.get("/api/rooms/{room_id}", dependencies=[Depends(require_token)])
+@app.get("/api/rooms/{room_id}")
 def room(room_id: str, owner: str = Depends(owner_id)) -> dict:
     return _room_for(owner, room_id).public()
 
 
-@app.put("/api/rooms/{room_id}", dependencies=[Depends(require_token)])
+@app.put("/api/rooms/{room_id}")
 def replace_room(room_id: str, body: dict, owner: str = Depends(owner_id)) -> dict:
     if room_id == SAMPLE_ID:
         raise HTTPException(403, "The sample room is shared and can't be changed.")
@@ -172,12 +185,12 @@ def replace_room(room_id: str, body: dict, owner: str = Depends(owner_id)) -> di
     return r.public()
 
 
-@app.get("/api/rooms/{room_id}/plan.png", dependencies=[Depends(require_token)])
+@app.get("/api/rooms/{room_id}/plan.png")
 def room_plan(room_id: str, owner: str = Depends(owner_id)) -> Response:
     return Response(render_room(_room_for(owner, room_id)), media_type="image/png")
 
 
-@app.post("/api/rooms/{room_id}/activate", dependencies=[Depends(require_token)])
+@app.post("/api/rooms/{room_id}/activate")
 def activate(room_id: str, owner: str = Depends(owner_id)) -> dict:
     _room_for(owner, room_id)
     chat = store.load_chat(_chat_key(owner))
@@ -194,9 +207,12 @@ def sample_preview() -> dict:
 
 # --- scanning -----------------------------------------------------------
 
-@app.post("/api/scan", dependencies=[Depends(require_token)])
+@app.post("/api/scan")
 async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...), hint: str = Form(""),
-               name: str = Form(""), owner: str = Depends(owner_id)) -> dict:
+               name: str = Form(""), owner: str = Depends(owner_id), level: str = Depends(tier)) -> dict:
+    blocked = budget.check(owner, level, budget.SCAN_ESTIMATE)
+    if blocked:
+        raise HTTPException(429, blocked)
     s = get_settings()
     job_id, folder = store.new_job_dir()
     saved: list[Path] = []
@@ -219,11 +235,20 @@ async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...),
     if not saved:
         raise HTTPException(400, "no files")
     store.save_job(job_id, {"id": job_id, "owner": owner, "state": "queued", "message": "Upload received."})
-    background.add_task(run_scan, job_id, saved, hint, name or None, _chat_key(owner), owner)
+    background.add_task(_scan_as, level, job_id, saved, hint, name or None, _chat_key(owner), owner)
     return {"job_id": job_id}
 
 
-@app.get("/api/jobs/{job_id}/frames/{index}.jpg", dependencies=[Depends(require_token)])
+def _scan_as(level: str, job_id: str, *args) -> None:
+    owner = args[-1]
+    with budget.spending_as(owner, level):
+        try:
+            run_scan(job_id, *args)
+        except budget.BudgetExceeded as exc:
+            store.save_job(job_id, {"id": job_id, "owner": owner, "state": "error", "message": str(exc)})
+
+
+@app.get("/api/jobs/{job_id}/frames/{index}.jpg")
 def job_frame(job_id: str, index: int, owner: str = Depends(existing_owner)) -> FileResponse:
     """The keyframes picked from your video. Photos of your room, so they're yours only."""
     _job_for(owner, job_id)
@@ -235,7 +260,7 @@ def job_frame(job_id: str, index: int, owner: str = Depends(existing_owner)) -> 
     return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
-@app.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
+@app.get("/api/jobs/{job_id}")
 def job(job_id: str, owner: str = Depends(owner_id)) -> dict:
     return _public_job(_job_for(owner, job_id))
 
@@ -252,7 +277,7 @@ def _layout_view(lid: str) -> dict:
             "status": (meta.get("fit") or {}).get("status")}
 
 
-@app.get("/api/chat", dependencies=[Depends(require_token)])
+@app.get("/api/chat")
 def chat_history(owner: str = Depends(owner_id)) -> dict:
     chat = store.load_chat(_chat_key(owner))
     room_id = chat.get("room_id")
@@ -261,15 +286,20 @@ def chat_history(owner: str = Depends(owner_id)) -> dict:
     return {"room_id": room_id, "history": chat.get("history", [])}
 
 
-@app.post("/api/chat", dependencies=[Depends(require_token)])
-def chat(body: ChatIn, owner: str = Depends(owner_id)) -> dict:
+@app.post("/api/chat")
+def chat(body: ChatIn, owner: str = Depends(owner_id), level: str = Depends(tier)) -> dict:
     # A plain def runs in FastAPI's threadpool, so a long agent turn doesn't block the server.
     msg = body.message.strip()
     if not msg:
         raise HTTPException(400, "empty message")
+    blocked = budget.check(owner, level, budget.CHAT_ESTIMATE)
+    if blocked:
+        return {"text": blocked, "paused": True, "tier": level, "layouts": [], "room_id": None, "cards": []}
     try:
-        with keep_awake("roomfit-chat"):
+        with keep_awake("roomfit-chat"), budget.spending_as(owner, level):
             reply = run_agent(_chat_key(owner), msg[:4000], owner=owner)
+    except budget.BudgetExceeded as exc:
+        return {"text": str(exc), "paused": True, "tier": level, "layouts": [], "room_id": None, "cards": []}
     except LLMNotConfigured as exc:
         raise HTTPException(503, str(exc)) from exc
     except Refused as exc:
@@ -289,7 +319,7 @@ def layout_png(layout_id: str, owner: str = Depends(existing_owner)) -> FileResp
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
-@app.get("/api/layouts/{layout_id}", dependencies=[Depends(require_token)])
+@app.get("/api/layouts/{layout_id}")
 def layout_meta(layout_id: str, owner: str = Depends(owner_id)) -> dict:
     meta = {k: v for k, v in _layout_for(owner, layout_id).items() if k != "owner"}
     if isinstance(meta.get("room_after"), dict):

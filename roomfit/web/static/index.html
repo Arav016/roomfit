@@ -157,10 +157,13 @@
 
   <dialog class="gate" id="tokenDialog" aria-labelledby="gateTitle">
     <form method="dialog">
-      <h2 id="gateTitle">This RoomFit is private</h2>
-      <p>Enter the access token to continue.</p>
-      <input id="tokenInput" type="password" autocomplete="off" aria-label="Access token">
-      <button class="btn btn-tape" value="ok">Continue</button>
+      <h2 id="gateTitle">Access code</h2>
+      <p>Judges and invited testers get a code that lifts the daily visitor limits.</p>
+      <input id="tokenInput" type="text" autocomplete="off" spellcheck="false" aria-label="Access code">
+      <div class="gate-actions">
+        <button class="btn btn-quiet" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn btn-tape" value="ok">Use code</button>
+      </div>
     </form>
   </dialog>
 

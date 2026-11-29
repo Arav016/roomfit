@@ -2,6 +2,11 @@ import { Maquette } from "/static/scene.js";
 
 const $ = (id) => document.getElementById(id);
 // Who you are is a private, HttpOnly cookie the server sets; this page never sees it.
+const linkCode = new URLSearchParams(location.search).get("code");
+if (linkCode) {
+  localStorage.setItem("roomfit_token", linkCode.trim());
+  history.replaceState(null, "", location.pathname + location.hash);
+}
 const state = {
   token: localStorage.getItem("roomfit_token") || "",
   room: null,
@@ -68,7 +73,6 @@ async function api(path, opts = {}, attempt = 0) {
   }
   wakingNotice(false);
   if (!res) throw new Error("Couldn't reach RoomFit. Check your connection and reload.");
-  if (res.status === 401) { await askToken(); return api(path, opts); }
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* not json */ }
   if (!res.ok) throw new Error(data?.detail || `${res.status} ${res.statusText}`);
@@ -76,16 +80,39 @@ async function api(path, opts = {}, attempt = 0) {
   return data;
 }
 
-function askToken() {
+// An access code lifts the per-visitor limits (for hackathon judges). Optional.
+function askCode() {
   return new Promise((resolve) => {
     const d = $("tokenDialog");
+    $("tokenInput").value = "";
     d.showModal();
-    d.addEventListener("close", () => {
-      state.token = $("tokenInput").value.trim();
-      localStorage.setItem("roomfit_token", state.token);
-      resolve();
+    d.addEventListener("close", async () => {
+      const code = $("tokenInput").value.trim();
+      if (d.returnValue !== "ok" || !code) return resolve(false);
+      state.token = code;
+      localStorage.setItem("roomfit_token", code);
+      const a = await api("/api/allowance");
+      if (a.tier !== "code") {
+        state.token = "";
+        localStorage.removeItem("roomfit_token");
+      }
+      resolve(a.tier === "code");
     }, { once: true });
   });
+}
+
+function pausedNote(text, tier) {
+  const box = el("div", "msg-note", text);
+  if (tier === "public") {
+    const b = el("button", "btn-link", "Enter an access code");
+    b.type = "button";
+    b.addEventListener("click", async () => {
+      const ok = await askCode();
+      box.replaceChildren(ok ? "Code accepted. Ask again and I'll carry on." : "That code didn't work. Check it and try again.");
+    });
+    box.append(" ", b);
+  }
+  return box;
 }
 
 const withToken = (url) => (state.token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(state.token)}` : url);
@@ -397,6 +424,10 @@ async function ask(text) {
   try {
     const r = await api("/api/chat", { method: "POST", json: { message: text } });
     working.remove();
+    if (r.paused) {
+      $("thread").append(pausedNote(r.text, r.tier));
+      return;
+    }
     const reply = addTurn("agent", r.text || "Done.");
     if (r.cards?.length) {
       const res = renderCards(r.cards);
@@ -515,7 +546,7 @@ $("scanForm").addEventListener("submit", async (e) => {
     for (;;) {
       await new Promise((r) => setTimeout(r, 2000));
       const j = await api(`/api/jobs/${job_id}`);
-      if (j.state === "error") { $("scanMsg").textContent = `${j.message} Try a slower, steadier video.`; $("scanGo").disabled = false; return; }
+      if (j.state === "error") { $("scanMsg").textContent = j.paused ? j.message : `${j.message} Try a slower, steadier video.`; $("scanGo").disabled = false; return; }
       step(j.state === "queued" ? "extracting" : j.state);
       $("scanMsg").textContent = j.message || "";
       for (; shown < (j.frames || 0); shown++) {
@@ -535,7 +566,7 @@ $("scanForm").addEventListener("submit", async (e) => {
       }
     }
   } catch (err) {
-    $("scanMsg").textContent = `Upload failed: ${err.message}`;
+    $("scanMsg").textContent = err.message.includes("budget") || err.message.includes("share") ? err.message : `Upload failed: ${err.message}`;
     $("scanGo").disabled = false;
   }
 });
@@ -553,8 +584,6 @@ $("scanForm").addEventListener("submit", async (e) => {
     document.body.prepend(f);
   }
   try {
-    const health = await api("/api/health");
-    if (health.auth_required && !state.token) await askToken();
     const chat = await api("/api/chat");
     for (const m of chat.history.slice(-8)) addTurn(m.role === "user" ? "user" : "agent", m.content);
     if (chat.history.length) $("intro").hidden = true;

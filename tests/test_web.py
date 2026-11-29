@@ -33,11 +33,14 @@ def test_index_sets_private_httponly_cookie(monkeypatch):
     assert r.cookies.get("rf_owner") and len(r.cookies["rf_owner"]) >= 40
 
 
-def test_token_is_enforced(monkeypatch):
+def test_site_is_open_and_code_only_lifts_limits(monkeypatch):
     c = _client(monkeypatch, token="s3cret")
-    assert c.get("/api/rooms").status_code == 401
-    assert c.get("/api/rooms", headers={"X-RoomFit-Token": "s3cret"}).status_code == 200
-    assert c.get("/api/rooms?token=s3cret").status_code == 200
+    assert c.get("/api/rooms").status_code == 200          # no code needed to use it
+    assert c.get("/api/usage").status_code == 401          # spend details stay operator-only
+    assert c.get("/api/usage?token=s3cret").status_code == 200
+    assert c.get("/api/allowance").json()["tier"] == "public"
+    assert c.get("/api/allowance", headers={"X-RoomFit-Token": "s3cret"}).json()["tier"] == "code"
+    assert c.get("/api/allowance?token=wrong").json()["tier"] == "public"
 
 
 def test_sample_is_shared_and_read_only(monkeypatch):
