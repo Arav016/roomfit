@@ -17,7 +17,7 @@ from typing import Any
 from . import store
 from .budget import BudgetExceeded
 from .config import get_settings
-from .fit import FitChecker, ItemSpec, apply_result
+from .fit import FitChecker, ItemSpec, ItemUse, apply_result
 from .llm import create_message, ensure_not_refused, text_of
 from .products import ProductSearchError, check_budget, search_products
 from .products.base import Product, SearchResult
@@ -42,10 +42,17 @@ How you work:
 - If the owner corrects the room ("the room is actually 3.2 m wide", "the desk is gone", "the wardrobe is built in"), apply it with update_room before searching again.
 - When you recommend an option that needs furniture moved, ALWAYS call show_layout for it, so the owner sees what you mean. Also show the layout for the top option that fits as-is.
 
-Where things go (think about how the thing is used before you search):
-- Pick the category by how the thing is used, because the fit engine places by category. Use "rug" for rugs and runners, and "mat" for every kind of mat; both lie flat, furniture can stand on them, and you walk over them. Use "vase", "table_lamp", "plant", "candle", "decor", "picture_frame", "speaker" or "monitor" for small things; they go on a table, dresser, nightstand or shelf, never the floor. A floor lamp, or a floor vase or plant 60 cm or taller, stands on the floor by a wall. TVs, mirrors and art go on walls.
-- In description, say what it's for, because that decides where it goes: "doormat", "chair mat for the desk chair", "anti-fatigue mat for standing at the desk", "yoga mat", "area rug for the floor between the beds".
-- Before you recommend a spot, ask yourself whether a person would really put it there. If the spot looks odd for how the thing is used, say so plainly and give the sensible alternative from its options. A spot "on the Desk" or "on the Dresser" assumes there's a clear patch there, so say that.
+Where things go (think it through for every item, including ones you've never placed before):
+- The fit engine knows geometry, not what things are. With every find_furniture and check_item_fit you describe how the item is used, in "placement", and the engine follows that description for every product it checks. Think like someone who owns one: where does it stand, what is it used with, how do you use it?
+  - rests_on: where it can go, best first. "floor", "furniture" (on top of a table, dresser, nightstand, desk or shelf) or "wall" (hung or mounted). Give every sensible option, e.g. a TV: ["wall", "furniture"]; a small vase: ["furniture"]; a floor lamp: ["floor"].
+  - flat: true for things that lie flat on the floor (rugs, mats, play mats). Furniture can stand on them and you walk over them. under_furniture: may it lie partly under furniture (an area rug, a chair mat under a rolling chair) or does it need clear floor (a yoga mat, a doormat)?
+  - back_to_wall: "required" if its back goes against a wall (bed headboard, dresser, bookshelf, desk), "preferred" if it usually does, "no" if it stands free (coffee table, rug, armchair in a reading corner).
+  - use_space_cm: free floor needed in front of it to use it: drawers or doors opening, sitting down, pulling out a chair, standing at it. 0 for things you don't use from the front.
+  - mount_height_cm: for "wall", how high its centre goes (eye level about 145, a TV seen from a bed or sofa about 110-120, a shelf above a desk about 120). Otherwise null.
+  - near: what it belongs with in THIS room, best first, using names from the context line, a kind of furniture ("desk"), or "door"/"window". relation "on" (it stands on top of that piece), "in_front_of" (where you use that piece: a chair at a desk, a coffee table before the sofa, a doormat at the door, an anti-fatigue mat where you stand at the desk) or "beside" (a nightstand by the bed, a floor lamp by the armchair). Empty if it goes anywhere.
+  - seen_from: pieces whose user must see its front, e.g. ["bed", "sofa"] for a TV. Empty for most things.
+- Before you recommend a spot, ask yourself whether a person would really put it there. If the spot looks odd for how the thing is used, say so plainly and give the sensible alternative from its options. A spot "on the Desk" assumes there's a clear patch there, so say that.
+- When something has no sensible place (a TV with nothing to stand on and no free wall), say what would make it work, e.g. a stand you could add, and offer to search for one.
 
 How you answer (this matters most):
 - Lead with the answer. Group the options in this order, and skip empty groups:
@@ -55,13 +62,38 @@ How you answer (this matters most):
 - If nothing fits, say so plainly: "I checked N <things> on sale right now and none of them fit your room", then why (too deep for the free wall, too tall, and so on), and what size would fit. Never soften this into a maybe.
 - Mention products whose dimensions weren't listed only as a short "couldn't verify" note. Never present them as fitting.
 - If the fit tool warns that a fit is tight or the item may not fit through the door, pass that on.
-- TVs, mirrors and art never go on the floor: the fit tool mounts them on a wall or stands a TV on furniture, and only where you can see it from the bed or sofa. Say which, e.g. "mounted on the south wall, facing the bed" or "on top of the dresser", and mention the wall mount if one is needed.
-- A TV result can come with "options": other good ways to place it (mounted, on furniture they already have, or on a TV stand they'd add, with any furniture moves). Give the best one, then each other option in one short line. Not everyone wants a wall mount.
-- When an option is "On a new TV stand" and the owner hasn't said they want it mounted, you may run one find_furniture for a TV stand (category tv_stand, at least as wide as the option says) to quote what that stand would cost.
+- Say how it's placed, in the engine's words: "mounted on the south wall, facing the bed", "on top of the dresser", "in front of the desk". Mention fixings for anything that hangs on a wall.
+- A result can come with "options": other sensible ways to place it (on the wall, on furniture they already have, on the floor, with any moves). Give the best one, then each other option in one short line.
 - The website shows a price tag for every product you checked, with its price, discount, link, size and fit verdict, so don't repeat those details. Your message is the summary on top: 2-6 short lines. Say how many you checked, what the best pick is and why, what has to move for it, and anything over budget or tight.
 - Plain text, short lines, "-" bullets if needed, no tables, no markdown headings, no links.
 - If there's no room scan yet, tell the owner to upload a video walking slowly around the room (with "Scan my room": corners, doors and windows, about 30-60 seconds), and offer to search anyway without checking fit.
 - Be honest about uncertainty: the room model comes from a video, so it is accurate to about the stated +/- cm."""
+
+
+PLACEMENT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "description": "how the item is used, so the fit engine places it the way people really do",
+    "required": ["rests_on", "flat", "under_furniture", "back_to_wall", "use_space_cm", "mount_height_cm", "near",
+                 "seen_from"],
+    "properties": {
+        "rests_on": {"type": "array", "items": {"type": "string", "enum": ["floor", "furniture", "wall"]},
+                     "description": "where it can go, best first"},
+        "flat": {"type": "boolean", "description": "lies flat on the floor; furniture can stand on it"},
+        "under_furniture": {"type": "boolean", "description": "for flat things: may lie partly under furniture"},
+        "back_to_wall": {"type": "string", "enum": ["required", "preferred", "no"]},
+        "use_space_cm": {"type": "number", "description": "free floor needed in front of it to use it"},
+        "mount_height_cm": {"type": ["number", "null"], "description": "on a wall: height of its centre"},
+        "near": {"type": "array", "description": "what it belongs with in this room, best first",
+                 "items": {"type": "object", "additionalProperties": False, "required": ["target", "relation"],
+                           "properties": {
+                               "target": {"type": "string",
+                                          "description": "a piece's name or id, a kind like 'desk', or 'door'/'window'"},
+                               "relation": {"type": "string", "enum": ["on", "in_front_of", "beside"]}}}},
+        "seen_from": {"type": "array", "items": {"type": "string"},
+                      "description": "pieces whose user must see its front, e.g. the bed for a TV"},
+    },
+}
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -93,8 +125,9 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["category", "description", "budget", "currency", "room"],
+            "required": ["category", "description", "budget", "currency", "room", "placement"],
             "properties": {
+                "placement": PLACEMENT_SCHEMA,
                 "room": {"type": ["string", "null"],
                          "description": "which of the owner's rooms: a name like 'bedroom upstairs', 'all' to "
                                         "check every room, or null for the active room"},
@@ -112,8 +145,9 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["name", "category", "width_cm", "depth_cm", "height_cm", "room"],
+            "required": ["name", "category", "width_cm", "depth_cm", "height_cm", "room", "placement"],
             "properties": {
+                "placement": PLACEMENT_SCHEMA,
                 "room": {"type": ["string", "null"],
                          "description": "which of the owner's rooms: a name like 'bedroom upstairs', 'all' to "
                                         "check every room, or null for the active room"},
@@ -128,7 +162,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "update_room",
         "description": "Apply corrections from the owner to the room model.",
-        "strict": True,
+        # Not strict: with the placement schema, all strict tools together exceed the grammar size limit.
+        # update_room reads its input defensively instead.
         "input_schema": {
             "type": "object",
             "additionalProperties": False,
@@ -181,17 +216,6 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
-
-
-# Which rooms each kind of furniture naturally belongs in, by words in the room's name.
-ROOM_AFFINITY: dict[str, tuple[str, ...]] = {
-    "sofa": ("living", "lounge", "family", "den"), "chair": ("living", "lounge", "bedroom", "study"),
-    "tv": ("living", "lounge", "family", "bedroom", "den"), "tv_stand": ("living", "lounge", "family", "bedroom"),
-    "media_console": ("living", "lounge", "family"), "bed": ("bedroom", "guest"),
-    "nightstand": ("bedroom", "guest"), "wardrobe": ("bedroom", "guest"), "dresser": ("bedroom", "guest"),
-    "desk": ("study", "office", "bedroom"), "bookshelf": ("study", "office", "living", "lounge"),
-    "dining_table": ("dining", "kitchen"), "table": ("dining", "kitchen", "living"),
-}
 
 
 @dataclass
@@ -286,15 +310,13 @@ class Session:
         for room in rooms:
             checker = FitChecker(room, walkway=self.settings.walkway_cm)
             fit = self._fit_and_render(checker, ItemSpec(spec.name, spec.width, spec.depth, spec.height,
-                                                         spec.category, purpose=spec.purpose),
+                                                         spec.category, use=ItemUse.from_dict(spec.use.to_dict())),
                                        title, price_note, room=room)
             fit["room_id"], fit["room_name"] = room.id, room.name
             results.append(fit)
         active = self.room.id if self.room else None
-        suits = ROOM_AFFINITY.get(spec.category, ())
         results.sort(key=lambda f: (
             rank.get(f["status"], 3),
-            not any(w in f["room_name"].lower() for w in suits),  # a sofa belongs in the living room
             -(f.get("spare_cm") or 0),
             f["room_id"] != active))
         best = results[0]
@@ -313,7 +335,7 @@ class Session:
             out["layout_id"] = layout_id
             bucket = self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits
             bucket.append(layout_id)
-            # Other sensible ways to place it (a TV: mounted, on furniture, on a stand you'd add)
+            # Other sensible ways to place it (on the wall, on furniture, on the floor)
             for opt, opt_out in zip(res.options, out.get("options", [])):
                 opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note, room)
         return out
@@ -324,6 +346,7 @@ class Session:
             return targets
         budget = args.get("budget")
         currency = (args.get("currency") or "USD").upper()
+        use = ItemUse.from_dict(args.get("placement"))
         key = json.dumps([args["category"].strip().lower(), args["description"].strip().lower(), budget, currency])
         cache = {k: v for k, v in self.chat.get("search_cache", {}).items()
                  if time.time() - v["t"] < SEARCH_CACHE_SECONDS}
@@ -336,7 +359,8 @@ class Session:
                 return {"error": "Search limit for this message reached. Answer with what you already have."}
             self.searches += 1
             try:
-                found = search_products(args["category"], args["description"], budget, currency)
+                found = search_products(args["category"], args["description"], budget, currency,
+                                        flat=use.flat)
             except ProductSearchError as exc:
                 return {"error": str(exc)}
             cache[key] = {"t": time.time(), "source": found.source, "notes": found.notes,
@@ -357,7 +381,7 @@ class Session:
                 row["fit"] = {"status": "unknown", "summary": "No room scan yet, so fit wasn't checked."}
             else:
                 spec = ItemSpec(p.title, p.width_cm, p.depth_cm, p.height_cm, args["category"],
-                                purpose=args.get("description", ""))
+                                use=ItemUse.from_dict(use.to_dict()))
                 note = f"${p.price:,.0f}" if currency == "USD" else f"{currency} {p.price:,.0f}"
                 if b.status != "within_budget" and b.status != "no_budget":
                     note += f" - {b.text(currency)}"
@@ -398,7 +422,7 @@ class Session:
         if isinstance(targets, dict):
             return targets
         spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"],
-                        purpose=args["name"])
+                        use=ItemUse.from_dict(args.get("placement")))
         fit = self._fit_rooms(targets, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
                                                            f"{args['height_cm']:.0f} cm")
         self.cards.append({"product_id": f"custom-{len(self.cards)}", "title": args["name"], "retailer": "", "url": "",
@@ -492,8 +516,9 @@ def _context_line(room: Room | None, rooms: list[Room] | None = None) -> str:
         return "[No room scanned yet for this owner.]"
     others = [r.name for r in (rooms or []) if r.id != room.id]
     extra = f" Their other rooms: {', '.join(others)}." if others else ""
+    pieces = ", ".join(f"{o.name} ({o.category}{', on the wall' if o.z > 0 else ''})" for o in room.objects[:40])
     return (f"[Active room: {room.name}, {room.width:.0f} x {room.depth:.0f} cm, "
-            f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.{extra}]")
+            f"measurements +/-{room.uncertainty_cm:.0f} cm. In it: {pieces or 'nothing yet'}.{extra}]")
 
 
 def run_agent(chat_key: str, user_text: str, owner: str | None = None, room_id: str | None = None) -> AgentReply:

@@ -17,12 +17,13 @@ def test_front_zone_points_into_room():
 
 def test_sanitize_clamps_objects_and_infers_facing():
     room = Room(width=300, depth=300, objects=[
-        RoomObject(name="Dresser", category="chest of drawers", x=280, y=-10, w=100, d=50, h=90),
+        RoomObject(name="Dresser", category="chest of drawers", x=280, y=-10, w=100, d=50, h=90,
+                   access_clearance=60),
     ]).sanitize()
     o = room.objects[0]
     assert o.category == "dresser"
     assert o.rect.inside(room.bounds)
-    assert o.facing == "north"  # pushed against the south wall, so it faces north
+    assert o.facing == "north"  # used from the front and pushed against the south wall, so it faces north
 
 
 def test_find_by_name_and_category(bedroom):

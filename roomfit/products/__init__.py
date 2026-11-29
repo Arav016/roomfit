@@ -7,7 +7,8 @@ from .base import BudgetCheck, Product, ProductSearchError, SearchResult, check_
 
 
 def search_products(category: str, description: str, budget: float | None, currency: str = "USD",
-                    max_results: int = 8, country: str = "US", source: str | None = None) -> SearchResult:
+                    max_results: int = 8, country: str = "US", source: str | None = None,
+                    flat: bool = False) -> SearchResult:
     s = get_settings()
     src = (source or s.product_source).lower()
     kwargs = dict(category=category, description=description, budget=budget, currency=currency,
@@ -19,7 +20,7 @@ def search_products(category: str, description: str, budget: float | None, curre
         from .apify import search_apify
         return search_apify(**kwargs)
     from .web import search_web
-    return search_web(**kwargs)
+    return search_web(**kwargs, flat=flat)
 
 
 __all__ = ["BudgetCheck", "Product", "ProductSearchError", "SearchResult", "check_budget", "search_products"]

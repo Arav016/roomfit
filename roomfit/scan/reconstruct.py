@@ -82,7 +82,7 @@ ROOM_SCHEMA = {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["name", "category", "x_cm", "y_cm", "size_x_cm", "size_y_cm", "height_cm", "z_cm",
-                             "facing", "movable", "confidence"],
+                             "facing", "movable", "use_space_cm", "confidence"],
                 "properties": {
                     "name": {"type": "string"},
                     "category": {"type": "string"},
@@ -94,6 +94,10 @@ ROOM_SCHEMA = {
                     "z_cm": {"type": "number", "description": "bottom edge above the floor; 0 unless wall-mounted"},
                     "facing": {"type": "string", "enum": WALL_ENUM + ["none"]},
                     "movable": {"type": "boolean"},
+                    "use_space_cm": {"type": "number",
+                                     "description": "free floor needed in front of it to use it: to open its "
+                                                    "drawers or doors, sit on it, pull out a chair, walk to it. "
+                                                    "0 if nothing is used from the front"},
                     "confidence": {"type": "number"},
                 },
             },
@@ -246,10 +250,18 @@ def room_from_scan(data: dict, name: str | None = None) -> Room:
                 z=max(float(ob.get("z_cm") or 0), 0.0),
                 facing=None if ob.get("facing") in (None, "none") else ob["facing"],
                 movable=bool(ob.get("movable", True)),
+                access_clearance=_use_space(ob.get("use_space_cm")),
                 confidence=min(max(float(ob.get("confidence", 0.6)), 0.0), 1.0),
             ))
         except (KeyError, ValueError) as exc:
             log.warning("skipping malformed object %s: %s", ob, exc)
-    # Rugs don't block placement: furniture stands on them.
-    room.objects = [o for o in room.objects if o.category != "rug"]
+    # Rugs and other flat things don't block placement: furniture stands on them.
+    room.objects = [o for o in room.objects if o.h > 3 or o.z > 0]
     return room.sanitize()
+
+
+def _use_space(v) -> float | None:
+    try:
+        return min(max(float(v), 0.0), 200.0)
+    except (TypeError, ValueError):
+        return None

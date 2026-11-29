@@ -16,59 +16,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from .geometry import OPPOSITE, Rect, Wall, rect_against_wall
 
-# Categories that normally stand with their back to a wall.
-WALL_CATEGORIES = {
-    "bed", "desk", "dresser", "wardrobe", "closet", "bookshelf", "shelf", "sofa",
-    "couch", "tv_stand", "media_console", "cabinet", "nightstand", "chest",
-    "headboard", "radiator", "vanity", "piano", "dresser_mirror",
-}
+# Parts of the building (alcove walls, partitions, pillars) that the scan marks as "structure". They never move.
+STRUCTURE = "structure"
 
-# Floor you need in front of a piece to use it (open drawers or doors, pull out a chair).
-DEFAULT_ACCESS_CLEARANCE = {
-    "wardrobe": 70, "closet": 70, "dresser": 60, "chest": 60, "cabinet": 60,
-    "bookshelf": 50, "shelf": 40, "desk": 75, "vanity": 70, "tv_stand": 40,
-    "media_console": 40, "sofa": 45, "couch": 45, "piano": 70,
-}
-
-# Things that go on a wall (or, for a TV, on top of furniture), never on the floor.
-WALL_MOUNT_CATEGORIES = {"tv", "mirror", "wall_shelf", "floating_shelf", "wall_art", "painting", "clock"}
-
-# Furniture a TV can stand on, best first.
-TV_SURFACES = {"tv_stand": 100, "media_console": 100, "sideboard": 80, "dresser": 70, "chest": 65,
-               "cabinet": 65, "console_table": 60, "desk": 45}
-
-# Things that are part of the building, never "move this".
-FIXED_CATEGORIES = {"radiator", "closet", "built_in", "column", "fireplace", "sink", "toilet", "bathtub", "structure"}
-
-# Flat things that lie on the floor. Furniture can stand on them and you can walk over them.
-FLOOR_COVERINGS = {"rug", "mat"}
-
-# Small things that belong on a table, dresser or shelf, not on the floor.
-TABLETOP_CATEGORIES = {"vase", "table_lamp", "lamp", "plant", "planter", "candle", "decor", "sculpture", "bowl",
-                       "picture_frame", "monitor", "speaker", "book", "jewelry_box", "diffuser", "terrarium"}
-# ...unless they're big enough to stand on the floor (a floor vase, a floor lamp, a big plant), cm.
-FLOOR_STANDING_FROM = {"vase": 60, "lamp": 100, "plant": 60, "planter": 50, "sculpture": 70, "speaker": 70}
-
-# Where a tabletop thing can go, and how good a spot each kind of furniture is (higher is better).
-SURFACES = {"console_table": 100, "sideboard": 96, "side_table": 94, "end_table": 94, "coffee_table": 90,
-            "dresser": 88, "table": 84, "dining_table": 84, "nightstand": 82, "chest": 80, "cabinet": 76,
-            "bookshelf": 72, "shelf": 72, "tv_stand": 70, "media_console": 70, "counter": 62,
-            "kitchen_island": 62, "vanity": 60, "desk": 56}
-SURFACE_PREFS = {
-    "table_lamp": {"nightstand": 100, "side_table": 96, "end_table": 96, "desk": 92, "dresser": 80,
-                   "console_table": 80, "sideboard": 76, "table": 70, "bookshelf": 60, "shelf": 60, "cabinet": 60},
-    "lamp": {"nightstand": 100, "side_table": 96, "end_table": 96, "desk": 92, "dresser": 80,
-             "console_table": 80, "sideboard": 76, "table": 70, "bookshelf": 60, "shelf": 60, "cabinet": 60},
-    "monitor": {"desk": 100, "table": 60},
-    "speaker": {"tv_stand": 100, "media_console": 100, "bookshelf": 90, "shelf": 90, "desk": 85, "sideboard": 80,
-                "dresser": 70, "side_table": 70},
-}
-# Tables you'd put something in the middle of; other furniture gets it at the back, against the wall.
-CENTRE_SURFACES = {"coffee_table", "dining_table", "table", "side_table", "end_table", "kitchen_island"}
-
-
-def is_tabletop(category: str, height: float) -> bool:
-    return category in TABLETOP_CATEGORIES and height < FLOOR_STANDING_FROM.get(category, float("inf"))
+# Floor kept clear in front of a piece whose use space nobody measured (rooms scanned before
+# scans recorded it): anything with a front gets a modest strip, so nothing is pushed right up against it.
+FALLBACK_USE_SPACE_CM = 45.0
 
 
 def new_id(prefix: str) -> str:
@@ -159,13 +112,10 @@ class RoomObject(BaseModel):
 
     @property
     def clearance(self) -> float:
+        """Free floor needed in front of it to use it (open drawers, sit, pull out a chair)."""
         if self.access_clearance is not None:
             return self.access_clearance
-        return float(DEFAULT_ACCESS_CLEARANCE.get(self.category, 0))
-
-    @property
-    def needs_wall(self) -> bool:
-        return self.category in WALL_CATEGORIES
+        return FALLBACK_USE_SPACE_CM if self.facing else 0.0
 
     def access_zone(self) -> Rect | None:
         return self.rect.front_zone(self.facing, self.clearance)
@@ -231,9 +181,9 @@ class Room(BaseModel):
             o.h = min(o.h, self.height)
             o.x = min(max(o.x, 0.0), self.width - o.w)
             o.y = min(max(o.y, 0.0), self.depth - o.d)
-            if o.category in FIXED_CATEGORIES:
+            if o.category == STRUCTURE:
                 o.movable = False
-            if o.facing is None and o.clearance > 0:
+            if o.facing is None and (o.access_clearance or 0) > 0:
                 walls = o.rect.touches_wall(self.bounds, tol=8)
                 if walls:
                     o.facing = OPPOSITE[walls[0]]

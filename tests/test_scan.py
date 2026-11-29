@@ -25,7 +25,7 @@ SCAN_JSON = {
         {"name": "Rug", "category": "rug", "x_cm": 50, "y_cm": 50, "size_x_cm": 200, "size_y_cm": 150,
          "height_cm": 1, "facing": "none", "movable": True, "confidence": 0.9},
         {"name": "Radiator", "category": "radiator", "x_cm": 0, "y_cm": 150, "size_x_cm": 12, "size_y_cm": 90,
-         "height_cm": 60, "facing": "east", "movable": True, "confidence": 0.9},
+         "height_cm": 60, "facing": "east", "movable": False, "confidence": 0.9},
     ],
     "coverage_gaps": "North-east corner only seen briefly.", "notes": "",
 }
@@ -59,7 +59,7 @@ def test_room_from_scan_sanitizes():
     assert "Rug" not in names  # rugs don't block placement
     desk = room.find("desk")
     assert desk.rect.inside(room.bounds)  # it hung through the east wall, so it's clamped
-    assert room.find("radiator").movable is False  # radiators never move
+    assert room.find("radiator").movable is False  # the scan marks fixtures as fixed
     assert room.uncertainty_cm == 12
 
 

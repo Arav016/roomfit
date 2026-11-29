@@ -14,7 +14,6 @@ from datetime import date
 from urllib.parse import urlparse
 
 from ..llm import create_message, ensure_not_refused, model_for, web_tools
-from ..room import FLOOR_COVERINGS, normalize_category
 from .base import Product, ProductSearchError, SearchResult, link_kind, to_cm
 
 log = logging.getLogger(__name__)
@@ -143,7 +142,7 @@ SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide 
 
 
 def search_web(category: str, description: str, budget: float | None, currency: str = "USD",
-               tolerance: float = 0.15, max_results: int = 8, country: str = "US") -> SearchResult:
+               tolerance: float = 0.15, max_results: int = 8, country: str = "US", flat: bool = False) -> SearchResult:
     if budget:
         price_rule = (f"The shopper's budget is {currency} {budget:,.0f}. Look for products that cost that or less "
                       f"right now. A near miss up to {currency} {budget * (1 + tolerance):,.0f} is worth including "
@@ -180,7 +179,7 @@ How to search well:
         call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
                      and b.name == "report_products"), None)
         if call is not None:
-            result = _parse(call.input, currency, category)
+            result = _parse(call.input, currency, flat)
             try:
                 resolve_listing_links(result.products + result.without_dims)
             except Exception as exc:  # a better link is nice to have; never lose the results over it
@@ -219,8 +218,8 @@ def dims_from_title(title: str) -> tuple[float, float] | None:
     return (a, b) if 10 <= min(a, b) and max(a, b) <= 1200 else None
 
 
-def _parse(data: dict, currency: str, category: str = "") -> SearchResult:
-    flat = normalize_category(category) in FLOOR_COVERINGS if category else False
+def _parse(data: dict, currency: str, flat: bool = False) -> SearchResult:
+    """``flat``: things that lie flat (rugs, mats) are sold by length and width alone."""
     products, without = [], []
     for raw in data.get("products", []):
         try:

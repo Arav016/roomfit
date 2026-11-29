@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .fit import FitResult
 from .geometry import Rect
-from .room import FLOOR_COVERINGS, Room
+from .room import Room
 
 BG = (250, 248, 244)
 FLOOR = (255, 255, 255)
@@ -179,7 +179,7 @@ def render_layout(room: Room, result: FitResult, product_name: str, price_note: 
     """The room with the proposed item placed and any moves drawn as arrows."""
     c = _Canvas(room, px, footer=110)
     moved = {m.object_id for m in result.moves}
-    flat = result.item.category in FLOOR_COVERINGS and result.placement is not None
+    flat = result.item.use.flat and result.placement is not None
     _draw_room(c, room, skip_ids=moved, under=result.placement.rect if flat else None)
     f_small, f_bold = _font(13), _font(15)
 
@@ -187,10 +187,6 @@ def render_layout(room: Room, result: FitResult, product_name: str, price_note: 
         c.dashed_rect(m.old, MOVED_EDGE)
     for m in result.moves:
         c.d.rectangle(c.box(m.new.rect), fill=MOVED_FILL, outline=MOVED_EDGE, width=3)
-    if result.companion:  # something else you'd buy for this option, e.g. a TV stand
-        _, sp = result.companion
-        c.d.rectangle(c.box(sp.rect), fill=(214, 232, 248), outline=NEW_EDGE, width=2)
-        c.dashed_rect(sp.rect, NEW_EDGE, width=2)
     if result.placement:
         r = result.placement.rect
         if flat:

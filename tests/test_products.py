@@ -119,7 +119,7 @@ def test_rug_and_mat_sizes_come_from_the_title_when_the_listing_has_none():
     assert dims_from_title("Set of 2 mats") is None
     raw = {"title": "Gorilla Grip doormat 35x23", "retailer": "Amazon", "url": "https://amazon.com/dp/X", "price": 20,
            "currency": "USD", "width": None, "depth": None, "height": None, "unit": "in", "dims_source": "unknown"}
-    mats = _parse({"products": [raw]}, "USD", "mat")
+    mats = _parse({"products": [raw]}, "USD", flat=True)
     assert len(mats.products) == 1 and mats.products[0].height_cm == 1.0
     # Anything else still needs real dimensions from the listing.
-    assert not _parse({"products": [raw | {"title": "Desk 35x23"}]}, "USD", "desk").products
+    assert not _parse({"products": [raw | {"title": "Desk 35x23"}]}, "USD").products

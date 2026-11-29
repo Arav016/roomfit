@@ -290,7 +290,8 @@ function buildPiece(obj, palette) {
   // Turn the room footprint (w along x, d along y) into a model whose front faces `facing`.
   const sideways = obj.facing === "east" || obj.facing === "west";
   const a = sideways ? obj.d : obj.w, d = sideways ? obj.w : obj.d;
-  const kind = CATEGORY[obj.category] || "generic";
+  // Anything mat-thin lies flat, whatever it is.
+  const kind = obj.h <= 3 && !(obj.z > 0) ? "rug" : CATEGORY[obj.category] || "generic";
   let g;
   if (kind === "nightstand") g = BUILDERS.drawers(a, d, obj.h, palette, 2);
   else if (kind === "drawers") g = BUILDERS.drawers(a, d, obj.h, palette);
@@ -754,18 +755,6 @@ export class Maquette {
       this._arrow(piece.obj, newObj, delay);
       this.proposalNodes.push({ restore: piece });
       delay += 450;
-    }
-    // Something else you'd buy for this option (a TV stand) goes in first, in a lighter blue.
-    const extra = after.objects.find((o) => o.id === "__new_stand__");
-    if (extra) {
-      const sp = this._addPiece(extra, PALETTES.suggested, "is-new");
-      sp.label.textContent = "TV stand you'd add";
-      const g = sp.group, y0 = g.position.y;
-      g.visible = false;
-      this.tween(700, (t) => { g.visible = true; g.position.y = y0 + 260 * (1 - t); }, { delay: delay + 100, ease: ease.outBack });
-      this._tapeOutline(extra, C.tape, true, delay);
-      this.proposalNodes.push({ added: sp });
-      delay += 500;
     }
     const n = after.objects.find((o) => o.id === "__new__");
     if (n) {
