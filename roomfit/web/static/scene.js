@@ -1,4 +1,4 @@
-// The room as an architect's scale model on a cutting mat, rendered with three.js
+// The room as an architect's scale model on drafting paper, rendered with three.js
 // (WebGPU when the browser has it, WebGL 2 otherwise).
 //
 // Room coordinates are centimetres: x grows east, y grows north, z is height.
@@ -10,7 +10,7 @@ import { CSS2DRenderer, CSS2DObject } from "three/addons/renderers/CSS2DRenderer
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
 const C = {
-  bg: 0x0f2a20, mat: 0x173c2e, matLine: "#2e5a47", matMajor: "#4d7d67",
+  bg: 0xe6e2da, mat: 0xebe7df, matBase: "#ebe7df", matLine: "#dcd6cb", matMajor: "#cdc5b7",
   foam: 0xf3f1ec, foamEdge: 0xdcd7cc, floor: "#eadfcb",
   wood: 0xd8b88a, fabric: 0xcbc4b8, soft: 0xf6f4ef, metal: 0x3b3a36,
   tape: 0x2f86d6, measure: 0xe9b949, glass: 0x9ccbe6, door: 0x9a8f7d,
@@ -264,14 +264,14 @@ function matTexture() {
   const c = document.createElement("canvas");
   c.width = c.height = 512;  // one tile = 100 cm
   const x = c.getContext("2d");
-  x.fillStyle = "#173c2e"; x.fillRect(0, 0, 512, 512);
-  x.strokeStyle = C.matLine; x.lineWidth = 1.2;
+  x.fillStyle = C.matBase; x.fillRect(0, 0, 512, 512);
+  x.strokeStyle = C.matLine; x.lineWidth = 1;
   for (let i = 0; i <= 10; i++) {
     const p = i * 51.2;
     x.beginPath(); x.moveTo(p, 0); x.lineTo(p, 512); x.stroke();
     x.beginPath(); x.moveTo(0, p); x.lineTo(512, p); x.stroke();
   }
-  x.strokeStyle = C.matMajor; x.lineWidth = 2.4;
+  x.strokeStyle = C.matMajor; x.lineWidth = 1.6;
   for (const p of [0, 256, 512]) {
     x.beginPath(); x.moveTo(p, 0); x.lineTo(p, 512); x.stroke();
     x.beginPath(); x.moveTo(0, p); x.lineTo(512, p); x.stroke();
@@ -335,7 +335,7 @@ export class Maquette {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(C.bg);
-    this.scene.fog = new THREE.Fog(C.bg, 1400, 3200);
+    this.scene.fog = new THREE.Fog(C.bg, 2800, 5600);  // only softens the far edge of the paper
 
     this.camera = new THREE.PerspectiveCamera(36, 1, 5, 8000);
     this.camera.position.set(500, 700, 900);
@@ -346,7 +346,7 @@ export class Maquette {
     this.controls.minDistance = 150;
     this.controls.maxDistance = 2600;
 
-    this.scene.add(new THREE.HemisphereLight(0xfff6e8, 0x24473a, 1.35));
+    this.scene.add(new THREE.HemisphereLight(0xfff6e8, 0xb8b0a2, 1.25));
     const sun = new THREE.DirectionalLight(0xfff0dc, 2.6);
     sun.position.set(-420, 900, 520);
     sun.castShadow = true;
@@ -584,7 +584,7 @@ export class Maquette {
       { a: [0, -off], b: [this.W, -off], tick: [0, 1], label: `${Math.round(this.W)}` },
       { a: [this.W + off, 0], b: [this.W + off, this.D], tick: [1, 0], label: `${Math.round(this.D)}` },
     ];
-    const lm = new THREE.LineBasicMaterial({ color: 0xf3f1ec, transparent: true, opacity: .8 });
+    const lm = new THREE.LineBasicMaterial({ color: 0x4a554f, transparent: true, opacity: .85 });
     for (const l of lines) {
       const pts = [this.P(...l.a, 1), this.P(...l.b, 1)];
       for (const e of [l.a, l.b]) {

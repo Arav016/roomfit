@@ -22,7 +22,7 @@ function updateInsets() {
     if (hero) ins.top = Math.min(innerHeight * .5, $("hero").getBoundingClientRect().bottom);
   } else {
     ins.right = innerWidth - agent.left + 10;
-    if (hero) ins.left = Math.min(innerWidth * .4, 600);
+    if (hero) ins.left = Math.min(innerWidth * .46, 660);
     else { ins.bottom = 110; ins.left = 140; }
   }
   model.setInsets(ins);
@@ -477,6 +477,7 @@ $("scanForm").addEventListener("submit", async (e) => {
         await loadRooms(j.room_id, { intro: true });
         $("intro").hidden = true;
         addTurn("agent", `${j.message} Hover any piece to check its size. If something's off, tell me, for example "the room is 3.2 m wide" or "the wardrobe is built in". What are you shopping for?`);
+        if (j.warning) $("thread").append(el("div", "msg-error", j.warning));
         return;
       }
     }

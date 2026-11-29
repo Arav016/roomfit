@@ -1,11 +1,10 @@
-/* RoomFit: your room as a scale model on a cutting mat.
-   Color comes from the workbench: mat green, foam board, basswood,
+/* RoomFit: your room as a scale model on drafting paper.
+   Color comes from the drafting table: warm paper, foam board, basswood,
    painter's tape for what's new, tape-measure yellow for what moves,
    sale-tag red for money. */
 :root {
-  --mat: #173c2e;
-  --mat-deep: #0f2a20;
-  --mat-line: #7fa894;
+  --paper: #e6e2da;
+  --paper-deep: #dcd7cd;
   --foam: #f3f1ec;
   --foam-2: #e6e2d9;
   --wood: #d8b88a;
@@ -32,7 +31,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--mat-deep); }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--measure); outline-offset: 2px; }
@@ -46,7 +45,7 @@ button { cursor: pointer; }
 
 .dim3d {
   font-family: var(--dims); font-weight: 600; font-size: 15px; letter-spacing: .02em;
-  color: var(--foam); background: rgba(15, 42, 32, .78); padding: 1px 7px; border-radius: 3px;
+  color: var(--foam); background: rgba(27, 35, 31, .82); padding: 1px 7px; border-radius: 3px;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .obj3d {
@@ -74,7 +73,7 @@ button { cursor: pointer; }
 }
 .bar > * { pointer-events: auto; }
 .wordmark {
-  display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--foam);
+  display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink);
   font-family: var(--display); font-weight: 800; font-size: 26px; letter-spacing: -.03em;
 }
 .wordmark-tape {
@@ -85,17 +84,17 @@ button { cursor: pointer; }
 .room-switch { position: relative; }
 .room-button {
   display: inline-flex; align-items: center; gap: 10px; max-width: 300px;
-  background: rgba(243,241,236,.1); color: var(--foam); border: 1px solid rgba(243,241,236,.22); border-radius: 6px;
+  background: rgba(255,255,255,.55); color: var(--ink); border: 1px solid rgba(27,35,31,.16); border-radius: 6px;
   padding: 7px 12px; font-weight: 600;
 }
-.room-button:hover, .room-button[aria-expanded="true"] { background: rgba(243,241,236,.18); border-color: rgba(243,241,236,.4); }
+.room-button:hover, .room-button[aria-expanded="true"] { background: #fff; border-color: rgba(27,35,31,.3); }
 #roomButtonLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-button svg { flex-shrink: 0; transition: transform .15s ease; }
 .room-button[aria-expanded="true"] svg { transform: rotate(180deg); }
 .room-menu {
   position: absolute; top: calc(100% + 8px); left: 0; z-index: 40; width: 300px;
   background: var(--foam); color: var(--ink); border-radius: 8px; padding: 6px;
-  box-shadow: 0 18px 44px rgba(5, 20, 14, .45); animation: drop .14s ease-out;
+  box-shadow: 0 18px 44px rgba(40, 34, 24, .22); animation: drop .14s ease-out;
 }
 @keyframes drop { from { opacity: 0; transform: translateY(-4px); } }
 .room-menu h6 { margin: 8px 10px 4px; font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
@@ -115,10 +114,10 @@ button { cursor: pointer; }
   text-align: left; padding: 11px 16px 7px; font-weight: 600;
 }
 .room-menu-scan:hover { color: var(--tape); }
-.views { display: flex; border: 1px solid rgba(243,241,236,.22); border-radius: 6px; overflow: hidden; }
-.views button { background: none; border: 0; color: rgba(243,241,236,.7); padding: 7px 14px; font-weight: 500; }
-.views button[aria-checked="true"] { background: var(--foam); color: var(--ink); }
-.engine { margin-left: auto; color: rgba(243,241,236,.55); font-family: var(--dims); font-size: 14px; letter-spacing: .03em; }
+.views { display: flex; border: 1px solid rgba(27,35,31,.16); border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.55); }
+.views button { background: none; border: 0; color: var(--ink-2); padding: 7px 14px; font-weight: 500; }
+.views button[aria-checked="true"] { background: var(--ink); color: var(--foam); }
+.engine { margin-left: auto; color: var(--ink-3); font-family: var(--dims); font-size: 14px; letter-spacing: .03em; }
 
 /* ---------------------------------------------------------------- buttons */
 .btn {
@@ -137,28 +136,28 @@ button { cursor: pointer; }
 /* ---------------------------------------------------------------- hero */
 .scrim {
   position: fixed; inset: 0; z-index: 4; pointer-events: none;
-  background: linear-gradient(90deg, rgba(15, 42, 32, .96) 0%, rgba(15, 42, 32, .88) 30%, rgba(15, 42, 32, 0) 52%);
+  background: linear-gradient(90deg, rgba(230, 226, 218, .96) 0%, rgba(230, 226, 218, .8) 26%, rgba(230, 226, 218, 0) 40%);
 }
 @media (max-width: 900px) {
-  .scrim { background: linear-gradient(180deg, rgba(15, 42, 32, .96) 0%, rgba(15, 42, 32, .85) 45%, rgba(15, 42, 32, 0) 70%); }
+  .scrim { background: linear-gradient(180deg, rgba(230, 226, 218, .97) 0%, rgba(230, 226, 218, .88) 45%, rgba(230, 226, 218, 0) 70%); }
 }
 .hero {
   position: fixed; left: clamp(20px, 5vw, 72px); top: 50%; transform: translateY(-50%); z-index: 5;
-  max-width: min(520px, calc(100vw - var(--panel-w) - 120px)); color: var(--foam);
+  max-width: min(520px, calc(100vw - var(--panel-w) - 120px)); color: var(--ink);
 }
 .hero h1 {
   font-family: var(--display); font-weight: 800; letter-spacing: -.045em; line-height: .86;
   font-size: clamp(76px, 11vw, 168px); margin: 0 0 22px; font-variation-settings: "opsz" 96;
 }
-.hero p { font-size: 18px; line-height: 1.55; max-width: 44ch; margin: 0 0 26px; color: rgba(243,241,236,.86); }
+.hero p { font-size: 18px; line-height: 1.55; max-width: 44ch; margin: 0 0 26px; color: var(--ink-2); }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; }
-.hero .btn-quiet { color: var(--foam); }
+.hero .btn-quiet { color: var(--ink); }
 
 /* ---------------------------------------------------------------- room ticket */
 .ticket {
   position: fixed; left: var(--gap); bottom: var(--gap); z-index: 10; width: 268px;
   background: var(--foam); color: var(--ink); border-radius: 4px; padding: 16px 18px 16px 18px;
-  box-shadow: 0 10px 30px rgba(0,0,0,.28);
+  box-shadow: 0 10px 30px rgba(40, 34, 24, .16), 0 1px 3px rgba(40, 34, 24, .1);
 }
 .ticket h2 { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -.02em; margin: 0; }
 .ticket-dims { font-family: var(--dims); font-weight: 600; font-size: 34px; line-height: 1.1; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
@@ -186,7 +185,7 @@ button { cursor: pointer; }
 .agent {
   position: fixed; z-index: 20; top: var(--gap); right: var(--gap); bottom: var(--gap); width: var(--panel-w);
   display: flex; flex-direction: column; background: var(--foam); border-radius: 10px;
-  box-shadow: 0 24px 60px rgba(5, 20, 14, .45); overflow: hidden;
+  box-shadow: 0 24px 60px rgba(40, 34, 24, .18), 0 2px 6px rgba(40, 34, 24, .08); overflow: hidden;
 }
 .agent-handle {
   border: 0; background: var(--ink); color: var(--foam); text-align: left; padding: 14px 18px;
@@ -280,7 +279,7 @@ button { cursor: pointer; }
 
 /* ---------------------------------------------------------------- dialogs */
 dialog { border: 0; padding: 0; border-radius: 10px; color: var(--ink); background: var(--foam); box-shadow: 0 30px 80px rgba(0,0,0,.45); }
-dialog::backdrop { background: rgba(10, 28, 21, .62); backdrop-filter: blur(3px); }
+dialog::backdrop { background: rgba(27, 35, 31, .45); backdrop-filter: blur(3px); }
 
 .scan { width: min(760px, calc(100vw - 32px)); }
 .scan form { padding: 22px 24px 24px; }
@@ -288,14 +287,14 @@ dialog::backdrop { background: rgba(10, 28, 21, .62); backdrop-filter: blur(3px)
 .scan-head h2 { font-family: var(--display); font-weight: 800; font-size: 30px; letter-spacing: -.03em; margin: 0; }
 .scan-grid { display: grid; grid-template-columns: 200px 1fr; gap: 24px; }
 .phone {
-  position: relative; aspect-ratio: 9 / 17; border-radius: 26px; border: 8px solid var(--ink); background: var(--mat);
+  position: relative; aspect-ratio: 9 / 17; border-radius: 26px; border: 8px solid var(--ink); background: #2a332f;
   display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; cursor: pointer;
 }
 .phone.drag { background: var(--tape); }
 .phone input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
 .phone video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .phone-copy { color: var(--foam); padding: 16px; font-size: 14.5px; line-height: 1.4; position: relative; }
-.phone video:not([hidden]) + .phone-copy { align-self: flex-end; background: rgba(15,42,32,.75); margin: 10px; border-radius: 8px; font-size: 13px; }
+.phone video:not([hidden]) + .phone-copy { align-self: flex-end; background: rgba(27,35,31,.75); margin: 10px; border-radius: 8px; font-size: 13px; }
 .scan-side { display: flex; flex-direction: column; gap: 14px; }
 .tips { margin: 0; padding-left: 18px; color: var(--ink-2); }
 .tips li { margin-bottom: 4px; }
@@ -326,7 +325,7 @@ dialog::backdrop { background: rgba(10, 28, 21, .62); backdrop-filter: blur(3px)
 .gate p { margin: 0; color: var(--ink-2); }
 .gate input { border: 1.5px solid var(--foam-2); border-radius: 6px; padding: 10px 12px; background: #fff; }
 
-.fallback { position: fixed; inset: 0; display: grid; place-items: center; color: var(--foam); text-align: center; padding: 40px; }
+.fallback { position: fixed; inset: 0; display: grid; place-items: center; color: var(--ink); text-align: center; padding: 40px; }
 
 /* ---------------------------------------------------------------- small screens */
 @media (max-width: 900px) {
