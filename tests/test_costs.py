@@ -6,7 +6,7 @@ from roomfit.config import get_settings
 
 def test_default_models_are_cost_tiered():
     s = get_settings()
-    assert s.search_model == "claude-haiku-5-5"
+    assert s.search_model == "claude-sonnet-5-5"
     assert s.agent_model == "claude-sonnet-5-5"
     assert s.scan_model == "claude-sonnet-5-5"
 
@@ -31,6 +31,8 @@ class _FakeMessages:
 
 
 def test_fallbacks_only_on_models_that_support_them(monkeypatch):
+    monkeypatch.setenv("ROOMFIT_SEARCH_MODEL", "claude-haiku-5-5")  # Haiku has no server-side fallback
+    get_settings.cache_clear()
     calls = []
     fake = SimpleNamespace(messages=_FakeMessages(calls), beta=SimpleNamespace(messages=_FakeMessages(calls)))
     monkeypatch.setattr(llm, "get_client", lambda: fake)

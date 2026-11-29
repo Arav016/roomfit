@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 MAX_CONTINUATIONS = 3
 # Cost caps: each search is $0.01 and every fetched page is billed as input tokens.
 SEARCH_USES = 5
-FETCH_USES = 6
+FETCH_USES = 8
 MAX_PAGE_TOKENS = 12000
 
 REPORT_TOOL = {

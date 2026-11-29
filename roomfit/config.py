@@ -57,10 +57,10 @@ def get_settings() -> Settings:
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
         data_dir=data_dir,
-        # Cost-tiered defaults: deal search reads whole web pages, so it gets the
-        # cheapest model; the chat agent and the room scan get Sonnet.
+        # Sonnet for everything: deal search on Sonnet finds noticeably more products
+        # with real dimensions and product links than Haiku did (about 3-5x the cost).
         agent_model=env("ROOMFIT_AGENT_MODEL", "claude-sonnet-5-5"),
-        search_model=env("ROOMFIT_SEARCH_MODEL", "claude-haiku-5-5"),
+        search_model=env("ROOMFIT_SEARCH_MODEL", "claude-sonnet-5-5"),
         scan_model=env("ROOMFIT_SCAN_MODEL", "claude-sonnet-5-5"),
         fallbacks=_flag("ROOMFIT_FALLBACKS", True),
         anthropic_gateway_url=env("ANTHROPIC_GATEWAY_URL") or None,
