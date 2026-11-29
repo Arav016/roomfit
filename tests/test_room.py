@@ -35,3 +35,12 @@ def test_normalize_category():
     assert normalize_category("Book-case") == "book_case"
     assert normalize_category("bookcase") == "bookshelf"
     assert normalize_category("Loveseat") == "sofa"
+
+
+def test_sample_room_ids_are_stable():
+    # Layout moves refer to object ids; the sample is rebuilt on every load,
+    # so its ids must be the same every time or moves silently disappear.
+    from roomfit.samples import sample_bedroom
+    a, b = sample_bedroom(), sample_bedroom()
+    assert [o.id for o in a.objects] == [o.id for o in b.objects]
+    assert [o.id for o in a.openings] == [o.id for o in b.openings]

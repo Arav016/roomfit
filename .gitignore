@@ -21,3 +21,6 @@ Thumbs.db
 
 # Production env uploaded to the Sprite by deploy.sh
 .env.sprite
+
+# Local screen recordings
+Recording *.mp4
