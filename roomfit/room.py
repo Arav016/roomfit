@@ -40,6 +40,36 @@ TV_SURFACES = {"tv_stand": 100, "media_console": 100, "sideboard": 80, "dresser"
 # Things that are part of the building, never "move this".
 FIXED_CATEGORIES = {"radiator", "closet", "built_in", "column", "fireplace", "sink", "toilet", "bathtub", "structure"}
 
+# Flat things that lie on the floor. Furniture can stand on them and you can walk over them.
+FLOOR_COVERINGS = {"rug", "mat"}
+
+# Small things that belong on a table, dresser or shelf, not on the floor.
+TABLETOP_CATEGORIES = {"vase", "table_lamp", "lamp", "plant", "planter", "candle", "decor", "sculpture", "bowl",
+                       "picture_frame", "monitor", "speaker", "book", "jewelry_box", "diffuser", "terrarium"}
+# ...unless they're big enough to stand on the floor (a floor vase, a floor lamp, a big plant), cm.
+FLOOR_STANDING_FROM = {"vase": 60, "lamp": 100, "plant": 60, "planter": 50, "sculpture": 70, "speaker": 70}
+
+# Where a tabletop thing can go, and how good a spot each kind of furniture is (higher is better).
+SURFACES = {"console_table": 100, "sideboard": 96, "side_table": 94, "end_table": 94, "coffee_table": 90,
+            "dresser": 88, "table": 84, "dining_table": 84, "nightstand": 82, "chest": 80, "cabinet": 76,
+            "bookshelf": 72, "shelf": 72, "tv_stand": 70, "media_console": 70, "counter": 62,
+            "kitchen_island": 62, "vanity": 60, "desk": 56}
+SURFACE_PREFS = {
+    "table_lamp": {"nightstand": 100, "side_table": 96, "end_table": 96, "desk": 92, "dresser": 80,
+                   "console_table": 80, "sideboard": 76, "table": 70, "bookshelf": 60, "shelf": 60, "cabinet": 60},
+    "lamp": {"nightstand": 100, "side_table": 96, "end_table": 96, "desk": 92, "dresser": 80,
+             "console_table": 80, "sideboard": 76, "table": 70, "bookshelf": 60, "shelf": 60, "cabinet": 60},
+    "monitor": {"desk": 100, "table": 60},
+    "speaker": {"tv_stand": 100, "media_console": 100, "bookshelf": 90, "shelf": 90, "desk": 85, "sideboard": 80,
+                "dresser": 70, "side_table": 70},
+}
+# Tables you'd put something in the middle of; other furniture gets it at the back, against the wall.
+CENTRE_SURFACES = {"coffee_table", "dining_table", "table", "side_table", "end_table", "kitchen_island"}
+
+
+def is_tabletop(category: str, height: float) -> bool:
+    return category in TABLETOP_CATEGORIES and height < FLOOR_STANDING_FROM.get(category, float("inf"))
+
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
@@ -59,6 +89,17 @@ def normalize_category(raw: str) -> str:
         "oled_tv": "tv", "4k_tv": "tv", "monitor_tv": "tv", "wall_mirror": "mirror", "floating_shelves": "floating_shelf",
         "partition": "structure", "partition_wall": "structure", "half_wall": "structure", "pillar": "structure",
         "column": "structure", "wall": "structure", "wall_section": "structure", "alcove": "structure",
+        "area_rug": "rug", "runner": "rug", "runner_rug": "rug", "rug_runner": "rug", "carpet": "rug",
+        "doormat": "mat", "door_mat": "mat", "floor_mat": "mat", "bath_mat": "mat", "kitchen_mat": "mat",
+        "anti_fatigue_mat": "mat", "standing_mat": "mat", "standing_desk_mat": "mat", "yoga_mat": "mat",
+        "exercise_mat": "mat", "chair_mat": "mat", "office_chair_mat": "mat", "play_mat": "mat", "mats": "mat",
+        "rugs": "rug", "flower_vase": "vase", "vases": "vase", "flowers": "vase", "bouquet": "vase",
+        "floral_arrangement": "vase", "artificial_flowers": "vase", "faux_flowers": "vase",
+        "desk_lamp": "table_lamp", "bedside_lamp": "table_lamp", "potted_plant": "plant", "houseplant": "plant",
+        "faux_plant": "plant", "artificial_plant": "plant", "plants": "plant", "candles": "candle",
+        "candle_holder": "candle", "photo_frame": "picture_frame", "computer_monitor": "monitor",
+        "decoration": "decor", "home_decor": "decor", "table_decor": "decor", "ornament": "decor",
+        "figurine": "decor", "statue": "sculpture", "bookends": "decor",
     }
     return aliases.get(c, c)
 

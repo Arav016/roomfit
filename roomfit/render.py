@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .fit import FitResult
 from .geometry import Rect
-from .room import Room
+from .room import FLOOR_COVERINGS, Room
 
 BG = (250, 248, 244)
 FLOOR = (255, 255, 255)
@@ -111,7 +111,8 @@ class _Canvas:
             cy += lh
 
 
-def _draw_room(c: _Canvas, room: Room, skip_ids: set[str] = frozenset(), show_zones: bool = True) -> None:
+def _draw_room(c: _Canvas, room: Room, skip_ids: set[str] = frozenset(), show_zones: bool = True,
+               under: Rect | None = None) -> None:
     f_small = _font(13)
     c.d.rectangle(c.box(room.bounds), fill=FLOOR)
     # 50 cm grid so the scale is readable at a glance
@@ -144,6 +145,8 @@ def _draw_room(c: _Canvas, room: Room, skip_ids: set[str] = frozenset(), show_zo
                 c.d.rectangle((zx0, zy0, zx1, zy1), outline=color, width=1)
             c.d.rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), outline=color, width=3)
 
+    if under is not None:  # a new rug or mat: the furniture stands on it
+        c.d.rectangle(c.box(under), fill=NEW_FILL, outline=NEW_EDGE, width=3)
     for o in room.objects:
         if o.id in skip_ids or o.id == "__new__":
             continue
@@ -176,7 +179,8 @@ def render_layout(room: Room, result: FitResult, product_name: str, price_note: 
     """The room with the proposed item placed and any moves drawn as arrows."""
     c = _Canvas(room, px, footer=110)
     moved = {m.object_id for m in result.moves}
-    _draw_room(c, room, skip_ids=moved)
+    flat = result.item.category in FLOOR_COVERINGS and result.placement is not None
+    _draw_room(c, room, skip_ids=moved, under=result.placement.rect if flat else None)
     f_small, f_bold = _font(13), _font(15)
 
     for m in result.moves:
@@ -189,7 +193,10 @@ def render_layout(room: Room, result: FitResult, product_name: str, price_note: 
         c.dashed_rect(sp.rect, NEW_EDGE, width=2)
     if result.placement:
         r = result.placement.rect
-        c.d.rectangle(c.box(r), fill=NEW_FILL, outline=NEW_EDGE, width=4)
+        if flat:
+            c.dashed_rect(r, NEW_EDGE, width=3)
+        else:
+            c.d.rectangle(c.box(r), fill=NEW_FILL, outline=NEW_EDGE, width=4)
         if result.placement.facing:
             front = r.front_zone(result.placement.facing, result.item.front_clearance or 0)
             if front is not None and front.area > 0:

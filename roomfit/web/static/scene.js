@@ -236,6 +236,29 @@ const BUILDERS = {
     }
     return g;
   },
+  rug(a, d, h, p) {
+    // Flat on the floor with a border; furniture stands on it, so it throws no shadow.
+    const g = new THREE.Group();
+    const t = Math.min(Math.max(h, .8), 2.5);
+    const base = box(a, t, d, p.fabric), field = box(Math.max(a - 10, 1), .4, Math.max(d - 10, 1), p.soft);
+    base.castShadow = field.castShadow = false;
+    g.add(at(base, 0, t / 2, 0), at(field, 0, t + .2, 0));
+    return g;
+  },
+  vase(a, d, h, p, obj) {
+    const g = new THREE.Group();
+    const r = Math.min(a, d) / 2;
+    const flowers = /flower|rose|bouquet|arrangement|stem|hydrangea|tulip|peony|floral|bloom/i.test(obj.name || "");
+    const vh = flowers ? h * .5 : h;
+    g.add(at(cyl(r * .55, r * .75, vh, p.soft, 20), 0, vh / 2, 0));
+    if (flowers) {
+      const head = new THREE.Mesh(new THREE.IcosahedronGeometry(Math.max(r * 1.3, h * .22), 1),
+        mat(p === PALETTES.new ? 0x8fbbe8 : 0xe58fa0, { flatShading: true }));
+      head.castShadow = true;
+      g.add(at(head, 0, vh + h * .25, 0));
+    }
+    return g;
+  },
   structure(a, d, h) {
     // Part of the building (alcove walls, partitions, pillars): foam board like the walls.
     const g = new THREE.Group();
@@ -259,6 +282,8 @@ const CATEGORY = {
   tv: "tv", television: "tv", mirror: "mirror", wall_art: "frame", painting: "frame", clock: "frame",
   wall_shelf: "frame", floating_shelf: "frame", structure: "structure", built_in: "structure", column: "structure",
   ottoman: "ottoman", pouf: "ottoman", whiteboard: "frame", booth: "sofa", bench: "ottoman",
+  rug: "rug", mat: "rug", carpet: "rug", vase: "vase", candle: "vase", bowl: "vase", table_lamp: "lamp",
+  planter: "plant", monitor: "tv",
 };
 
 function buildPiece(obj, palette) {

@@ -109,3 +109,17 @@ def test_listing_links_are_resolved_to_product_pages(monkeypatch):
     search_tool = calls[0]["tools"][0]
     assert search_tool["name"] == "web_search"
     assert set(search_tool["allowed_domains"]) == {"bestbuy.com", "wayfair.com"}
+
+
+def test_rug_and_mat_sizes_come_from_the_title_when_the_listing_has_none():
+    from roomfit.products.web import _parse, dims_from_title
+    assert dims_from_title("Coir doormat, 24 x 36 in") == (24 * 2.54, 36 * 2.54)
+    assert dims_from_title("Area rug 5x7") == (5 * 30.48, 7 * 30.48)
+    assert dims_from_title("Bath mat 50x80cm") == (50, 80)
+    assert dims_from_title("Set of 2 mats") is None
+    raw = {"title": "Gorilla Grip doormat 35x23", "retailer": "Amazon", "url": "https://amazon.com/dp/X", "price": 20,
+           "currency": "USD", "width": None, "depth": None, "height": None, "unit": "in", "dims_source": "unknown"}
+    mats = _parse({"products": [raw]}, "USD", "mat")
+    assert len(mats.products) == 1 and mats.products[0].height_cm == 1.0
+    # Anything else still needs real dimensions from the listing.
+    assert not _parse({"products": [raw | {"title": "Desk 35x23"}]}, "USD", "desk").products

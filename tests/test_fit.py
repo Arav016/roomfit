@@ -189,3 +189,64 @@ def test_a_tv_stand_on_its_own_must_face_the_bed():
     r = check_fit(room, ItemSpec("TV stand", 110, 40, 55, "tv_stand"))
     assert r.status != "does_not_fit"
     assert r.placement.facing == "north"
+
+
+# --- rugs, mats and things that go on furniture -------------------------------
+
+def _dorm() -> Room:
+    """Two beds, two desks with chairs, a wardrobe: a typical shared dorm room."""
+    return Room(width=290, depth=395, openings=[
+        Opening(id="d", kind="door", wall="south", offset=35, width=90, height=205),
+        Opening(id="w", kind="window", wall="north", offset=95, width=100, sill=90),
+    ], objects=[
+        RoomObject(id="wr", name="Wardrobe", category="wardrobe", x=160, y=0, w=130, d=55, h=200, facing="north",
+                   movable=False),
+        RoomObject(id="dw", name="Desk west", category="desk", x=0, y=85, w=60, d=110, h=75, facing="east"),
+        RoomObject(id="cw", name="Chair west", category="chair", x=60, y=105, w=45, d=45, h=85, facing="west"),
+        RoomObject(id="bw", name="Bed west", category="bed", x=0, y=204, w=97, d=191, h=60, facing="east"),
+        RoomObject(id="be", name="Bed east", category="bed", x=193, y=204, w=97, d=191, h=60, facing="west"),
+        RoomObject(id="de", name="Desk east", category="desk", x=230, y=75, w=60, d=110, h=75, facing="west"),
+    ])
+
+
+def test_a_mat_lies_where_it_is_used_not_like_a_cabinet():
+    room = _dorm()
+    fc = FitChecker(room)
+    standing = fc.check(ItemSpec("Anti-fatigue comfort mat", 152, 51, 1, "mat"))
+    assert standing.status == "fits" and "in front of the Desk" in standing.summary(room)
+    assert standing.placement.rect.d == 152  # the long side runs along the desk (both desks face east-west)
+    chair = fc.check(ItemSpec("Office chair mat", 90, 120, .5, "mat", purpose="chair mat"))
+    assert chair.status == "fits" and "under the desk chair" in chair.summary(room)
+    door = fc.check(ItemSpec("Coir doormat", 61, 91, 1, "mat", purpose="doormat"))
+    assert door.status == "fits" and "inside the door" in door.summary(room)
+    yoga = fc.check(ItemSpec("Yoga mat", 61, 173, .6, "mat", purpose="yoga mat"))
+    assert yoga.status == "fits"
+    for r in (chair, yoga):  # only a doormat may lie where the door swings
+        assert not r.placement.rect.overlaps(room.openings[0].keep_clear_zone(room))
+
+
+def test_a_rug_can_go_partly_under_furniture():
+    room = _dorm()
+    r = check_fit(room, ItemSpec("Area rug 5 x 7 ft", 152, 213, 1, "rug"))
+    assert r.status == "fits" and "partly under the" in r.summary(room)
+    # It doesn't count as an obstacle for what comes next.
+    after = apply_result(room, r, "Rug")
+    assert check_fit(after, ItemSpec("Ottoman", 40, 40, 40, "ottoman")).status != "does_not_fit"
+
+
+def test_a_vase_goes_on_furniture_not_the_floor(bedroom):
+    r = check_fit(bedroom, ItemSpec("Glass bud vase with roses", 10, 10, 20, "vase"))
+    assert r.status == "fits" and r.placement.mount == "surface" and r.placement.z > 30
+    assert r.placement.rect.inside(bedroom.get(r.placement.support_id).rect)
+    lamp = check_fit(bedroom, ItemSpec("Table lamp", 25, 25, 45, "table_lamp"))
+    assert lamp.placement.mount == "surface"
+    # A floor vase is a different thing: it stands on the floor, by a wall.
+    tall = check_fit(bedroom, ItemSpec("Floor vase", 25, 25, 90, "vase"))
+    assert tall.status != "does_not_fit" and tall.placement.mount is None and tall.placement.wall
+
+
+def test_a_vase_with_nowhere_to_stand_says_so():
+    room = Room(width=300, depth=300, objects=[
+        RoomObject(name="Bed", category="bed", x=0, y=0, w=150, d=200, h=60, facing="north")])
+    r = check_fit(room, ItemSpec("Vase", 12, 12, 25, "vase"))
+    assert r.status == "does_not_fit" and "table, dresser or shelf" in r.reasons[0]

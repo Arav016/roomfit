@@ -9,10 +9,12 @@ the model.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date
 from urllib.parse import urlparse
 
 from ..llm import create_message, ensure_not_refused, model_for, web_tools
+from ..room import FLOOR_COVERINGS, normalize_category
 from .base import Product, ProductSearchError, SearchResult, link_kind, to_cm
 
 log = logging.getLogger(__name__)
@@ -178,7 +180,7 @@ How to search well:
         call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"
                      and b.name == "report_products"), None)
         if call is not None:
-            result = _parse(call.input, currency)
+            result = _parse(call.input, currency, category)
             try:
                 resolve_listing_links(result.products + result.without_dims)
             except Exception as exc:  # a better link is nice to have; never lose the results over it
@@ -194,7 +196,31 @@ How to search well:
     raise ProductSearchError("The deal search didn't return a product list. Try again in a moment.")
 
 
-def _parse(data: dict, currency: str) -> SearchResult:
+_UNIT = r"(\"|''|in\b|inch(?:es)?\b|ft\b|feet\b|foot\b|'|cm\b)"
+TITLE_DIMS = re.compile(rf"(\d+(?:\.\d+)?)\s*{_UNIT}?\s*[x×]\s*(\d+(?:\.\d+)?)\s*{_UNIT}?", re.I)
+
+
+def dims_from_title(title: str) -> tuple[float, float] | None:
+    """A rug's or mat's size from its title: '24 x 36 in', '5x7 ft', '60x90cm', '35x23'."""
+    m = TITLE_DIMS.search(title)
+    if not m:
+        return None
+    a, b = float(m.group(1)), float(m.group(3))
+    unit = (m.group(4) or m.group(2) or "").lower()
+    if unit.startswith(("ft", "fe", "fo", "'")) and unit != "''":
+        f = 30.48
+    elif unit == "cm":
+        f = 1.0
+    elif not unit and max(a, b) <= 12:
+        f = 30.48  # "5x7" on a rug means feet
+    else:
+        f = 2.54
+    a, b = a * f, b * f
+    return (a, b) if 10 <= min(a, b) and max(a, b) <= 1200 else None
+
+
+def _parse(data: dict, currency: str, category: str = "") -> SearchResult:
+    flat = normalize_category(category) in FLOOR_COVERINGS if category else False
     products, without = [], []
     for raw in data.get("products", []):
         try:
@@ -218,6 +244,14 @@ def _parse(data: dict, currency: str) -> SearchResult:
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("skipping malformed product %s: %s", raw, exc)
             continue
+        if flat:
+            # Rugs and mats are sold by length and width. The size is often only in the title,
+            # and their thickness doesn't change where they fit.
+            if not (p.width_cm and p.depth_cm) and (wd := dims_from_title(p.title)):
+                p.width_cm, p.depth_cm = round(wd[0], 1), round(wd[1], 1)
+                p.dims_source = "listing"
+            if p.width_cm and p.depth_cm and not p.height_cm:
+                p.height_cm = 1.0
         if p.has_dims and p.dims_source == "listing":
             products.append(p)
         else:

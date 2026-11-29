@@ -25,8 +25,9 @@ import cv2
 import numpy as np
 
 from .geometry import OPPOSITE, WALLS, Rect, Wall, rect_against_wall, wall_length
-from .room import (DEFAULT_ACCESS_CLEARANCE, TV_SURFACES, WALL_CATEGORIES, WALL_MOUNT_CATEGORIES, Room,
-                   RoomObject, normalize_category)
+from .room import (CENTRE_SURFACES, DEFAULT_ACCESS_CLEARANCE, FIXED_CATEGORIES, FLOOR_COVERINGS, SURFACE_PREFS,
+                   SURFACES, TABLETOP_CATEGORIES, TV_SURFACES, WALL_CATEGORIES, WALL_MOUNT_CATEGORIES, Room,
+                   RoomObject, is_tabletop, normalize_category)
 
 FitStatus = Literal["fits", "fits_with_rearrangement", "does_not_fit"]
 
@@ -51,13 +52,16 @@ class ItemSpec:
     category: str = "other"
     needs_wall: bool | None = None
     front_clearance: float | None = None
+    # What it's for, in the shopper's words ("chair mat for my desk"): decides where a mat goes.
+    purpose: str = ""
     # Extra rule a placement must pass (e.g. a TV stand must face the bed). Not applied to moved furniture.
     placement_filter: Callable[["Placement"], bool] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         self.category = normalize_category(self.category)
         if self.needs_wall is None:
-            self.needs_wall = self.category in WALL_CATEGORIES
+            # A floor vase, floor lamp or big plant stands by a wall or in a corner, not mid-floor.
+            self.needs_wall = self.category in WALL_CATEGORIES or self.category in TABLETOP_CATEGORIES
         if self.front_clearance is None:
             self.front_clearance = float(DEFAULT_ACCESS_CLEARANCE.get(self.category, 0))
 
@@ -73,9 +77,12 @@ class Placement:
     support_id: str | None = None
     support_name: str | None = None
     spare: float | None = None  # free space either side, for wall and surface placements
+    where: str | None = None  # a plain description that beats the generic one ("in front of the desk")
 
     def to_dict(self) -> dict:
         d = {"footprint": self.rect.as_dict(), "facing": self.facing, "against_wall": self.wall}
+        if self.where:
+            d["where"] = self.where
         if self.mount:
             d |= {"mount": self.mount, "elevation_cm": round(self.z), "on": self.support_name}
         return d
@@ -158,6 +165,8 @@ class FitResult:
 def describe_location(p: Placement | None, room: Room) -> str:
     if p is None:
         return "nowhere"
+    if p.where:
+        return p.where
     if p.mount == "surface":
         return f"on top of the {p.support_name}"
     cx, cy = p.rect.center
@@ -192,7 +201,9 @@ class Scene:
 
     @classmethod
     def of(cls, room: Room) -> Scene:
-        return cls(room, {o.id: (o.rect, o.facing) for o in room.objects if o.z <= 0},
+        # Rugs and mats are floor, not obstacles: furniture stands on them.
+        return cls(room, {o.id: (o.rect, o.facing) for o in room.objects
+                          if o.z <= 0 and o.category not in FLOOR_COVERINGS},
                    elevated=[(o.rect, o.z) for o in room.objects if o.z > 0])
 
     def copy(self) -> Scene:
@@ -218,6 +229,10 @@ class Scene:
 
     def door_zones(self) -> list[Rect]:
         return [z for op in self.room.doors() if (z := op.keep_clear_zone(self.room)) is not None]
+
+
+def _overlap_area(a: Rect, b: Rect) -> float:
+    return max(min(a.x2, b.x2) - max(a.x, b.x), 0) * max(min(a.y2, b.y2) - max(a.y, b.y), 0)
 
 
 def _is_free(scene: Scene, rect: Rect, facing: Wall | None, clearance: float, height: float) -> bool:
@@ -486,6 +501,10 @@ class FitChecker:
                 f"({room.width:.0f} x {room.depth:.0f} cm)")
             return res
 
+        if spec.category in FLOOR_COVERINGS:
+            return self._check_floor_covering(spec, res)
+        if is_tabletop(spec.category, spec.height):
+            return self._check_tabletop(spec, res)
         self._delivery_warning(spec, res)
         if spec.category in WALL_MOUNT_CATEGORIES:
             return self._check_mounted(spec, res)
@@ -715,9 +734,239 @@ class FitChecker:
         best.reasons = res.reasons
         return best
 
+    # -- things that sit on furniture: a vase, a table lamp, a small plant ----------
+
+    def _surface_spot(self, spec: ItemSpec, o: RoomObject, taken: list[Rect]) -> Placement | None:
+        """The best clear spot for the item on top of one piece of furniture, if there is one."""
+        room = self.room
+        if o.h < 30 or o.h > 160 or o.h + spec.height > room.height - 5:
+            return None  # too low to be a surface, or too high to reach and see
+        cx, cy = o.rect.center
+        if o.category in CENTRE_SURFACES or not o.facing:
+            tx, ty = cx, cy  # the middle of a coffee or dining table
+        else:
+            # At the back, against the wall, towards one end: where people actually stand things,
+            # out of the way of whatever you do at the front.
+            fx, fy = FACE_VEC[o.facing]
+            if o.facing in ("east", "west"):
+                tx, ty = cx - fx * o.w / 2, o.y + o.d * .25
+            else:
+                tx, ty = o.x + o.w * .25, cy - fy * o.d / 2
+        best: tuple[float, Rect] | None = None
+        for w, d in {(spec.width, spec.depth), (spec.depth, spec.width)}:
+            if w > o.w + 1e-6 or d > o.d + 1e-6:
+                continue
+            xs = np.arange(o.x, o.x + o.w - w + 1e-6, 2.5)
+            ys = np.arange(o.y, o.y + o.d - d + 1e-6, 2.5)
+            for x in xs:
+                for y in ys:
+                    r = Rect(float(x), float(y), w, d)
+                    if any(r.overlaps(t, gap=OBJECT_GAP) for t in taken):
+                        continue
+                    rx, ry = r.center
+                    dist = math.hypot(rx - tx, ry - ty)
+                    if best is None or dist < best[0]:
+                        best = (dist, r)
+        if best is None:
+            return None
+        r = best[1]
+        prefs = SURFACE_PREFS.get(spec.category, SURFACES)
+        score = prefs.get(o.category, 0) + (5 if o.category in CENTRE_SURFACES else 0)
+        return Placement(r, o.facing, None, score, z=o.h, mount="surface", support_id=o.id, support_name=o.name)
+
+    def _check_tabletop(self, spec: ItemSpec, res: FitResult) -> FitResult:
+        """Small decor and lamps go on a table, dresser or shelf, never on the floor."""
+        room = self.room
+        prefs = SURFACE_PREFS.get(spec.category, SURFACES)
+        on_top: dict[str, list[Rect]] = {}
+        for o in room.objects:
+            if o.support:
+                on_top.setdefault(o.support, []).append(o.rect)
+        spots = []
+        for o in room.objects:
+            if o.z > 0 or o.category not in prefs:
+                continue
+            p = self._surface_spot(spec, o, on_top.get(o.id, []))
+            if p is not None:
+                spots.append(p)
+        what = spec.category.replace("_", " ")
+        if not spots:
+            has_any = any(o.category in prefs and o.z <= 0 for o in room.objects)
+            res.reasons.append(
+                f"a {what} this size goes on a table, dresser or shelf, and none of yours has room for it"
+                if has_any else
+                f"a {what} this size goes on a table, dresser or shelf, and the scan found none in the room")
+            res.reasons.append("a small side table or a shelf would give it a place")
+            return res
+        spots.sort(key=lambda p: -p.score)
+        options = []
+        for p in spots[:3]:
+            r = FitResult(item=spec, status="fits", placement=p, label=f"On the {p.support_name}")
+            r.warnings.append(f"the scan can't see what's already on the {p.support_name}, so make sure it has a "
+                              f"clear spot about {spec.width:.0f} x {spec.depth:.0f} cm")
+            options.append(r)
+        best, best.options = options[0], options[1:]
+        return best
+
+    # -- rugs and mats: flat, under or beside the furniture ---------------------
+
+    @staticmethod
+    def _mat_kind(spec: ItemSpec) -> str:
+        """What a mat is for: door, chair, standing, open (yoga, play) or rug."""
+        if spec.category == "rug":
+            return "rug"
+        text = f"{spec.name} {spec.purpose}".lower()
+        for kind, words in (("chair", ("chair mat", "office chair", "rolling chair", "carpet protector",
+                                       "floor protector")),
+                            ("door", ("door", "entry", "entrance", "welcome", "outdoor", "boot")),
+                            ("standing", ("anti-fatigue", "anti fatigue", "standing", "comfort", "kitchen",
+                                          "cushioned")),
+                            ("open", ("yoga", "exercise", "workout", "fitness", "gym", "play mat", "playmat",
+                                      "pilates"))):
+            if any(w in text for w in words):
+                return kind
+        return "rug"
+
+    def _check_floor_covering(self, spec: ItemSpec, res: FitResult) -> FitResult:
+        """A rug or mat lies flat, so it can go under furniture and you walk over it.
+
+        Where it goes depends on what it's for: a doormat inside the door, a chair mat under the desk chair,
+        an anti-fatigue mat where you stand at the desk or counter, a yoga mat on open floor, and a rug
+        on the open floor it's meant to cover, partly under the furniture around it.
+        """
+        room = self.room
+        kind = self._mat_kind(spec)
+        solid = [o for o in room.objects if o.z <= 0 and o.category not in FLOOR_COVERINGS]
+        fixed = [o.rect for o in solid if not o.movable or o.category in FIXED_CATEGORIES]
+        loose = [o for o in solid if o.movable and o.category not in FIXED_CATEGORIES]
+        entrance = room.doors()[0] if room.doors() else None
+        door_zones = [(op, z) for op in room.doors() if (z := op.keep_clear_zone(room)) is not None]
+        thin = spec.height <= 2.0
+
+        def covered(r: Rect, ignore: tuple[str, ...] = ()) -> tuple[float, list[RoomObject]]:
+            area, under = 0.0, []
+            for o in loose:
+                if o.category in ignore:
+                    continue
+                ov = _overlap_area(r, o.rect)
+                if ov > 1:
+                    area += ov
+                    under.append(o)
+            return min(area / r.area, 1.0), under
+
+        def allowed(r: Rect, at_door: bool = False) -> bool:
+            if not r.inside(room.bounds) or any(r.overlaps(f) for f in fixed):
+                return False
+            for op, z in door_zones:
+                if r.overlaps(z) and not (at_door and op is entrance and thin):
+                    return False  # a door would catch on it
+            return True
+
+        def near(o: RoomObject, along: float, into: float, overlap: float, shift: float = 0) -> Rect | None:
+            """A mat on o's front edge (`along` it, `into` the room), reaching `overlap` cm under it,
+            centred on it or slid `shift` cm sideways."""
+            if not o.facing:
+                return None
+            cx, cy = o.rect.center
+            cx, cy = (cx + shift, cy) if o.facing in ("north", "south") else (cx, cy + shift)
+            fx, fy = FACE_VEC[o.facing]
+            if o.facing in ("north", "south"):
+                edge = o.y + o.d if fy > 0 else o.y
+                y = edge - overlap if fy > 0 else edge + overlap - into
+                return Rect(cx - along / 2, y, along, into)
+            edge = o.x + o.w if fx > 0 else o.x
+            x = edge - overlap if fx > 0 else edge + overlap - into
+            return Rect(x, cy - along / 2, into, along)
+
+        def name_list(objs: list[RoomObject]) -> str:
+            names = [o.name for o in objs[:3]]
+            return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+        spots: list[Placement] = []
+        sizes = {(spec.width, spec.depth), (spec.depth, spec.width)}
+
+        if kind == "door" and entrance is not None:
+            for w, d in sizes:
+                off = entrance.offset + entrance.width / 2 - w / 2
+                wall_len = wall_length(entrance.wall, room.width, room.depth)
+                off = min(max(off, 0), wall_len - w)
+                r = rect_against_wall(entrance.wall, off, w, d, room.width, room.depth)
+                if allowed(r, at_door=True) and covered(r)[0] < .1:
+                    spots.append(Placement(r, None, None, 100 - abs(w - entrance.width) * .1,
+                                           where="just inside the door"))
+            if spots and not thin:
+                res.warnings.append(f"it's {spec.height:.0f} cm thick, so check the door can open over it")
+
+        if kind in ("chair", "standing"):
+            hosts = [o for o in solid
+                     if o.category in ("desk", "vanity") or (kind == "standing" and o.category in
+                                                             ("counter", "kitchen_island", "sink", "stove"))]
+            for o in hosts:
+                for along, into in sizes:
+                    for shift in sorted(np.arange(-60, 61, 5), key=abs):
+                        if kind == "chair":
+                            r = near(o, along, into, overlap=min(25.0, into * .3), shift=float(shift))
+                            where = f"in front of the {o.name}, under the desk chair"
+                        else:
+                            r = near(o, along, into, overlap=0.0, shift=float(shift))
+                            where = f"in front of the {o.name}, where you stand"
+                        if r is None or not allowed(r):
+                            continue
+                        frac, _ = covered(r, ignore=("chair", "stool", "desk", "vanity"))
+                        if frac < .1:
+                            # Long side along the desk, the way you'd stand at it, and as centred as it can be.
+                            spots.append(Placement(r, None, None, 100 - frac * 50 - abs(shift) * .2
+                                                   - (20 if along < into else 0), where=where))
+                            break
+            if not spots:
+                res.warnings.append("the scan has no desk with room in front of it, so this spot is just open floor"
+                                    if kind == "chair" else "the scan has no desk or counter with room in front of "
+                                                            "it, so this spot is just open floor")
+
+        if not spots:
+            # Open floor: a rug wants mostly open floor (a little under the furniture is how rugs look best);
+            # a yoga or play mat needs all of it free.
+            need_free = .97 if kind in ("open", "door", "chair", "standing") else .45
+            step = 5.0 if spec.width * spec.depth < 20000 else 10.0
+            anchors = [o for o in loose if o.category in ("sofa", "bed", "coffee_table", "chair", "desk")]
+            for w, d in sizes:
+                for x in np.arange(0, room.width - w + 1e-6, step):
+                    for y in np.arange(0, room.depth - d + 1e-6, step):
+                        r = Rect(float(x), float(y), w, d)
+                        if not allowed(r):
+                            continue
+                        frac, under = covered(r)
+                        if 1 - frac < need_free:
+                            continue
+                        cx, cy = r.center
+                        central = 1 - (abs(cx - room.width / 2) / room.width + abs(cy - room.depth / 2) / room.depth)
+                        anchored = any(r.overlaps(a.rect) or r.distance_to(a.rect) < 15 for a in anchors)
+                        score = 50 * (1 - frac) + 30 * central + (15 if anchored else 0)
+                        where = describe_location(Placement(r, None, None, 0), room).replace("free-standing ", "")
+                        where = f"on the floor {where}"
+                        under = [o for o in under if o.category not in ("chair", "stool", "ottoman")]
+                        if under:
+                            where += f", partly under the {name_list(under)}"
+                        spots.append(Placement(r, None, None, score, where=where))
+
+        if not spots:
+            if kind == "open":
+                res.reasons.append("there's no stretch of open floor that big, once doors are kept clear")
+            else:
+                res.reasons.append("every spot that size would block a door or run into built-in fixtures, or "
+                                   "would be almost entirely under furniture")
+            return res
+        spots.sort(key=lambda p: -p.score)
+        res.status, res.placement = "fits", spots[0]
+        if kind == "rug" and any(o.category in ("wardrobe", "bookshelf", "dresser") for o in
+                                 covered(spots[0].rect)[1]):
+            res.warnings.append("heavy furniture would stand on part of it")
+        return res
+
     def _search_rearrangement(self, base: Scene, spec: ItemSpec) -> tuple[Placement, list[Move]] | None:
         supports = {o.support for o in self.room.objects if o.support}
-        movable = sorted((o for o in self.room.objects if o.movable and o.z <= 0 and o.id not in supports),
+        movable = sorted((o for o in self.room.objects if o.movable and o.z <= 0 and o.id not in supports
+                          and o.category not in FLOOR_COVERINGS),
                          key=lambda o: o.rect.area)
         if not movable or self.max_moves < 1:
             return None
