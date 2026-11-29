@@ -35,7 +35,9 @@ def _flag(name: str, default: bool) -> bool:
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
-    model: str
+    agent_model: str
+    search_model: str
+    scan_model: str
     fallbacks: bool
     anthropic_gateway_url: str | None
     sprites_gateway_list_url: str
@@ -58,7 +60,11 @@ def get_settings() -> Settings:
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
         data_dir=data_dir,
-        model=env("ROOMFIT_MODEL", "claude-opus-5-5"),
+        # Cost-tiered defaults: deal search reads whole web pages, so it gets the
+        # cheapest model; the chat agent and the room scan get Sonnet.
+        agent_model=env("ROOMFIT_AGENT_MODEL", "claude-sonnet-5-5"),
+        search_model=env("ROOMFIT_SEARCH_MODEL", "claude-haiku-5-5"),
+        scan_model=env("ROOMFIT_SCAN_MODEL", "claude-sonnet-5-5"),
         fallbacks=_flag("ROOMFIT_FALLBACKS", True),
         anthropic_gateway_url=env("ANTHROPIC_GATEWAY_URL") or None,
         sprites_gateway_list_url=env("SPRITES_GATEWAY_LIST_URL", "https://api.sprites.dev/v1/gateway/list"),

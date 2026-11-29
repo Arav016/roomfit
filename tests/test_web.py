@@ -41,7 +41,7 @@ def test_sample_room_chat_and_layout(monkeypatch):
             input={"name": "Sofa", "category": "sofa", "width_cm": 150, "depth_cm": 85, "height_cm": 84})]),
         SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="It fits.")]),
     ])
-    monkeypatch.setattr(agent, "create_message", lambda **kw: next(turns))
+    monkeypatch.setattr(agent, "create_message", lambda *a, **kw: next(turns))
     r = c.post("/api/chat", json={"chat_key": "abcd1234", "message": "will a 150 cm sofa fit?"}).json()
     assert r["text"] == "It fits."
     assert r["layouts"], "a fitting item should come with its layout"

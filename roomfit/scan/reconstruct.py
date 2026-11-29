@@ -113,6 +113,7 @@ def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None 
     content.append({"type": "text", "text": INSTRUCTIONS.format(n=len(frames), user_hint=hint)})
 
     msg = create_message(
+        "scan",
         max_tokens=16000,
         system=SYSTEM,
         messages=[{"role": "user", "content": content}],

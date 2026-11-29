@@ -16,9 +16,9 @@ import os
 import httpx
 
 from ..config import get_settings
-from ..llm import create_message, discover_gateway, ensure_not_refused
+from ..llm import create_message, discover_gateway, ensure_not_refused, model_for, web_tools
 from .base import ProductSearchError, SearchResult
-from .web import REPORT_TOOL, SYSTEM, _parse
+from .web import FETCH_USES, MAX_PAGE_TOKENS, REPORT_TOOL, SYSTEM, _parse
 
 log = logging.getLogger(__name__)
 
@@ -72,9 +72,9 @@ def search_apify(category: str, description: str, budget: float | None, currency
 
 Open the most relevant product pages (skip blog posts unless they link straight to a product) and read each product's exact assembled dimensions and current price. Keep products up to {ceiling}. Then call report_products once with up to {max_results} products."""
     messages: list[dict] = [{"role": "user", "content": prompt}]
-    tools = [{"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 12}, REPORT_TOOL]
-    for _ in range(6):
-        msg = create_message(max_tokens=16000, system=SYSTEM, tools=tools, tool_choice={"type": "auto"},
+    tools = web_tools(model_for("search"), 0, FETCH_USES, MAX_PAGE_TOKENS) + [REPORT_TOOL]
+    for _ in range(4):
+        msg = create_message("search", max_tokens=16000, system=SYSTEM, tools=tools, tool_choice={"type": "auto"},
                              messages=messages, output_config={"effort": "medium"})
         ensure_not_refused(msg)
         call = next((b for b in msg.content if getattr(b, "type", None) == "tool_use"

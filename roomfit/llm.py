@@ -98,26 +98,63 @@ def get_client() -> anthropic.Anthropic:
 
 _fallbacks_supported = True
 
+# Models that accept the server-side refusal fallback. Haiku 5.5 has none.
+FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-")
 
-def create_message(**kwargs: Any):
-    """messages.create, with the server-side refusal fallback when enabled.
+# Models that take the dynamic-filtering web tools; others get the basic versions.
+DYNAMIC_WEB_TOOL_MODELS = ("claude-opus-5", "claude-opus-4-", "claude-sonnet-5", "claude-sonnet-4-6",
+                           "claude-fable-", "claude-mythos-")
 
-    If a proxy in between rejects the fallback beta, retry once without it and
-    stop sending it.
+Role = str  # "agent" | "search" | "scan"
+
+
+def model_for(role: Role) -> str:
+    s = get_settings()
+    return {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model}.get(role, s.agent_model)
+
+
+def web_tools(model: str, search_uses: int, fetch_uses: int, max_content_tokens: int) -> list[dict]:
+    """Web search + fetch tool definitions in the newest version the model supports."""
+    dynamic = model.startswith(DYNAMIC_WEB_TOOL_MODELS)
+    search_t = "web_search_20260209" if dynamic else "web_search_20250305"
+    fetch_t = "web_fetch_20260209" if dynamic else "web_fetch_20250910"
+    tools = []
+    if search_uses:
+        tools.append({"type": search_t, "name": "web_search", "max_uses": search_uses})
+    if fetch_uses:
+        tools.append({"type": fetch_t, "name": "web_fetch", "max_uses": fetch_uses,
+                      "max_content_tokens": max_content_tokens})
+    return tools
+
+
+def create_message(role: Role = "agent", **kwargs: Any):
+    """messages.create for a role (agent / search / scan), with usage tracking.
+
+    Adds the server-side refusal fallback on models that support it. If a proxy
+    in between rejects the fallback beta, retries once without it and stops
+    sending it.
     """
     global _fallbacks_supported
     client = get_client()
     s = get_settings()
-    kwargs.setdefault("model", s.model)
-    if s.fallbacks and _fallbacks_supported:
+    kwargs.setdefault("model", model_for(role))
+    msg = None
+    if s.fallbacks and _fallbacks_supported and kwargs["model"].startswith(FALLBACK_MODELS):
         try:
-            return client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
+            msg = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kwargs)
         except anthropic.BadRequestError as exc:
             if "fallback" not in str(exc).lower() and "beta" not in str(exc).lower():
                 raise
             log.warning("Server-side fallbacks rejected (%s); continuing without them", exc)
             _fallbacks_supported = False
-    return client.messages.create(**kwargs)
+    if msg is None:
+        msg = client.messages.create(**kwargs)
+    try:
+        from .usage import record
+        record(role, kwargs["model"], msg)
+    except Exception as exc:  # never fail a request because bookkeeping failed
+        log.debug("usage tracking failed: %s", exc)
+    return msg
 
 
 def text_of(message: Any) -> str:

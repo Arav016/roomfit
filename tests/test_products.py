@@ -47,7 +47,7 @@ def test_web_search_parses_report_tool_and_separates_unknown_dims(monkeypatch):
         ]})
     calls = []
 
-    def fake_create(**kw):
+    def fake_create(*a, **kw):
         calls.append(kw)
         if len(calls) == 1:  # first turn: the server-side search loop paused
             return SimpleNamespace(stop_reason="pause_turn", content=[SimpleNamespace(type="server_tool_use")])

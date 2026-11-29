@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,19 +19,22 @@ from .config import get_settings
 from .fit import FitChecker, ItemSpec, apply_result
 from .llm import create_message, ensure_not_refused, text_of
 from .products import ProductSearchError, check_budget, search_products
-from .products.base import Product
+from .products.base import Product, SearchResult
 from .render import render_layout
 from .room import Opening, Room, RoomObject
 
 log = logging.getLogger(__name__)
 
-MAX_TURNS = 10
+MAX_TURNS = 8
 HISTORY_TURNS = 12
+MAX_SEARCHES_PER_MESSAGE = 2  # each deal search costs real money; don't let the loop spiral
+SEARCH_CACHE_SECONDS = 30 * 60
 
 SYSTEM = """You are RoomFit, a personal shopping agent. You know the owner's room from a scan of a phone video, and you find furniture deals that actually fit in it. The owner reaches you by text message or web chat.
 
 How you work:
 - For "find me a <thing> under <budget>" requests, call find_furniture. It searches live deals, then checks every product against the room model with a geometric fit engine. Its verdicts and budget labels are the ground truth: never contradict them or round them in your favour.
+- Searching costs money. Search once per request. If find_furniture returns an error, tell the owner plainly instead of retrying. Never repeat the same search.
 - If the owner gives exact dimensions or a specific product, use check_item_fit.
 - If the owner corrects the room ("the room is actually 3.2 m wide", "the desk is gone", "the wardrobe is built in"), apply it with update_room before searching again.
 - When you recommend an option that needs furniture moved, ALWAYS call show_layout for it, so the owner sees what you mean. Also show the layout for the top option that fits as-is.
@@ -165,6 +169,7 @@ class Session:
         self.layouts: list[str] = []
         self.produced_rearrangements: list[str] = []
         self.produced_fits: list[str] = []
+        self.searches = 0
         self.settings = get_settings()
 
     # -- tools ----------------------------------------------------------------
@@ -190,10 +195,25 @@ class Session:
     def find_furniture(self, args: dict) -> dict:
         budget = args.get("budget")
         currency = (args.get("currency") or "USD").upper()
-        try:
-            found = search_products(args["category"], args["description"], budget, currency)
-        except ProductSearchError as exc:
-            return {"error": str(exc)}
+        key = json.dumps([args["category"].strip().lower(), args["description"].strip().lower(), budget, currency])
+        cache = {k: v for k, v in self.chat.get("search_cache", {}).items()
+                 if time.time() - v["t"] < SEARCH_CACHE_SECONDS}
+        if key in cache:
+            found = SearchResult(products=[Product.model_validate(p) for p in cache[key]["products"]],
+                                 source=cache[key]["source"], notes=cache[key]["notes"],
+                                 without_dims=[Product.model_validate(p) for p in cache[key]["without_dims"]])
+        else:
+            if self.searches >= MAX_SEARCHES_PER_MESSAGE:
+                return {"error": "Search limit for this message reached. Answer with what you already have."}
+            self.searches += 1
+            try:
+                found = search_products(args["category"], args["description"], budget, currency)
+            except ProductSearchError as exc:
+                return {"error": str(exc)}
+            cache[key] = {"t": time.time(), "source": found.source, "notes": found.notes,
+                          "products": [p.model_dump() for p in found.products],
+                          "without_dims": [p.model_dump() for p in found.without_dims]}
+        self.chat["search_cache"] = dict(list(cache.items())[-5:])
         tol = self.settings.over_budget_tolerance
         checker = FitChecker(self.room, walkway=self.settings.walkway_cm) if self.room else None
         rows: list[dict] = []
@@ -332,6 +352,7 @@ def run_agent(chat_key: str, user_text: str) -> AgentReply:
     final_text = ""
     for _ in range(MAX_TURNS):
         msg = create_message(
+            "agent",
             max_tokens=16000,
             system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
             tools=TOOLS,

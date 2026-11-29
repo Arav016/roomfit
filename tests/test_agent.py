@@ -30,7 +30,7 @@ def test_agent_searches_checks_fit_and_attaches_layout(monkeypatch, bedroom):
         SimpleNamespace(stop_reason="end_turn", content=[_text("Here are desks that fit.")]),
     ])
 
-    def fake_create(**kw):
+    def fake_create(*a, **kw):
         nxt = next(turns)
         if nxt is None:
             result = json.loads(kw["messages"][-1]["content"][0]["content"])
@@ -59,7 +59,7 @@ def test_agent_searches_checks_fit_and_attaches_layout(monkeypatch, bedroom):
 
 
 def test_agent_without_room_still_answers(monkeypatch):
-    monkeypatch.setattr(agent, "create_message", lambda **kw: SimpleNamespace(
+    monkeypatch.setattr(agent, "create_message", lambda *a, **kw: SimpleNamespace(
         stop_reason="end_turn", content=[_text("Send me a video of your room first.")]))
     reply = agent.run_agent("tg-9", "find me a sofa")
     assert "video" in reply.text and reply.layouts == []

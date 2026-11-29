@@ -68,7 +68,7 @@ def test_run_scan_end_to_end_with_stubbed_model(tmp_path, monkeypatch):
     _video(p)
     captured = {}
 
-    def fake_create(**kwargs):
+    def fake_create(*a, **kwargs):
         captured.update(kwargs)
         return SimpleNamespace(stop_reason="end_turn",
                                content=[SimpleNamespace(type="text", text=json.dumps(SCAN_JSON))])

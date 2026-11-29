@@ -11,12 +11,16 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from ..llm import create_message, ensure_not_refused
+from ..llm import create_message, ensure_not_refused, model_for, web_tools
 from .base import Product, ProductSearchError, SearchResult, to_cm
 
 log = logging.getLogger(__name__)
 
-MAX_CONTINUATIONS = 6
+MAX_CONTINUATIONS = 3
+# Cost caps: each search is $0.01 and every fetched page is billed as input tokens.
+SEARCH_USES = 5
+FETCH_USES = 6
+MAX_PAGE_TOKENS = 12000
 
 REPORT_TOOL = {
     "name": "report_products",
@@ -57,7 +61,7 @@ REPORT_TOOL = {
 }
 
 SYSTEM = """You are a meticulous deal hunter for furniture. Someone will decide whether a product physically fits in their room based on the dimensions you report, so:
-- Only report dimensions you actually read on the retailer's product page or spec sheet (dims_source "listing"). Never guess or "typical" them; if you can't find them use null and dims_source "unknown".
+- Only report dimensions you actually read for that exact product: on its product page, its spec sheet, or a search-result snippet from the retailer's own listing (dims_source "listing"). Never guess or use "typical" sizes. If you can't find them, use null and dims_source "unknown".
 - Report the overall assembled dimensions (including arms, legs and headboards), in the unit the page uses.
 - Report the price you actually saw. If a sale price and an original price are both shown, give both.
 - Prefer major retailers that ship to the shopper's country. Never invent products, prices or URLs."""
@@ -73,19 +77,17 @@ Find up to {max_results} {category} products currently for sale that match: "{de
 Shopper's budget: {budget_txt}. Include options up to {ceiling} (a few just over budget are useful, the shopper will be told clearly that they're over). Shipping to: {country}.
 
 Fit in a real room is the priority, so:
-1. Search for current deals ({category} Black Friday deals, sale pages at big retailers).
-2. Open each promising product page and read its exact assembled dimensions (W x D x H) and current price.
+1. Search for current deals (e.g. "{category} Black Friday deal dimensions"). Search snippets often show the dimensions already; use them when they come from the retailer's own listing.
+2. Only open URLs that appeared in your search results (fetching any other URL fails). Open a page only when the snippet lacks the dimensions or the price. If a page is blocked, move on to another product.
 3. Aim for a spread of sizes, including some compact options, so at least some are likely to fit a small room.
 4. Call report_products once with everything you found (products without listed dimensions included, marked unknown)."""
 
-    tools = [
-        {"type": "web_search_20260209", "name": "web_search", "max_uses": 8},
-        {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 12},
-        REPORT_TOOL,
-    ]
+    model = model_for("search")
+    tools = web_tools(model, SEARCH_USES, FETCH_USES, MAX_PAGE_TOKENS) + [REPORT_TOOL]
     messages: list[dict] = [{"role": "user", "content": prompt}]
     for _ in range(MAX_CONTINUATIONS + 1):
         msg = create_message(
+            "search",
             max_tokens=16000,
             system=SYSTEM,
             tools=tools,

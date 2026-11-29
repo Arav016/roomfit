@@ -65,9 +65,17 @@ def index() -> HTMLResponse:
 @app.get("/api/health")
 def health() -> dict:
     s = get_settings()
-    return {"ok": True, "on_sprite": on_sprite(), "product_source": s.product_source, "model": s.model,
+    return {"ok": True, "on_sprite": on_sprite(), "product_source": s.product_source,
+            "models": {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model},
             "auth_required": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN")),
             "telegram": bool(s.telegram_bot_token)}
+
+
+@app.get("/api/usage", dependencies=[Depends(require_token)])
+def usage() -> dict:
+    """Estimated Claude spend so far (list prices; the Anthropic Console is authoritative)."""
+    from ..usage import summary
+    return summary()
 
 
 # --- rooms --------------------------------------------------------------
