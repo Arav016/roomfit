@@ -32,19 +32,48 @@ $("agent").addEventListener("transitionend", updateInsets);
 
 // ------------------------------------------------------------------ api
 
-async function api(path, opts = {}) {
+// The Sprite sleeps when idle. While it wakes, its front door can answer with an
+// empty body or a 502/503 for a few seconds, so wait and try again.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const WAKE_TRIES = 8;
+
+function wakingNotice(on) {
+  let n = $("waking");
+  if (on && !n) {
+    n = el("div", "msg-note", "Waking up the workshop. This takes a few seconds after a quiet spell.");
+    n.id = "waking";
+    $("thread").append(n);
+  } else if (!on && n) n.remove();
+}
+
+async function api(path, opts = {}, attempt = 0) {
   const headers = { ...(opts.headers || {}) };
   if (state.token) headers["X-RoomFit-Token"] = state.token;
   const init = { credentials: "same-origin", ...opts, headers };
   if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
-  const res = await fetch(path, init);
-  if (res.status === 401) { await askToken(); return api(path, opts); }
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try { detail = (await res.json()).detail || detail; } catch { /* not json */ }
-    throw new Error(detail);
+  let res, text = "";
+  try {
+    res = await fetch(path, init);
+    text = await res.text();
+  } catch (err) {
+    res = null; // network blip
   }
-  return res.json();
+  const waking = !res || [502, 503, 504].includes(res.status) || (res.ok && !text.trim());
+  // Only safe to repeat reads; a POST may already have run.
+  const canRetry = !opts.method || opts.method === "GET";
+  if (waking && canRetry && attempt < WAKE_TRIES) {
+    wakingNotice(true);
+    await sleep(Math.min(1000 * 2 ** attempt, 5000));
+    return api(path, opts, attempt + 1);
+  }
+  wakingNotice(false);
+  if (!res) throw new Error("Couldn't reach RoomFit. Check your connection and reload.");
+  if (res.status === 401) { await askToken(); return api(path, opts); }
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* not json */ }
+  if (!res.ok) throw new Error(data?.detail || `${res.status} ${res.statusText}`);
+  if (data === null && waking) throw new Error("RoomFit is still waking up. Reload in a few seconds.");
+  return data;
 }
 
 function askToken() {
@@ -524,7 +553,7 @@ $("scanForm").addEventListener("submit", async (e) => {
     document.body.prepend(f);
   }
   try {
-    const health = await (await fetch("/api/health")).json();
+    const health = await api("/api/health");
     if (health.auth_required && !state.token) await askToken();
     const chat = await api("/api/chat");
     for (const m of chat.history.slice(-8)) addTurn(m.role === "user" ? "user" : "agent", m.content);
