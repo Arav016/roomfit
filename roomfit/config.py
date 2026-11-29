@@ -46,9 +46,6 @@ class Settings:
     apify_actor: str
     walkway_cm: float
     over_budget_tolerance: float
-    telegram_bot_token: str | None
-    telegram_webhook_secret: str | None
-    public_base_url: str | None
     max_upload_mb: int
 
 
@@ -73,8 +70,5 @@ def get_settings() -> Settings:
         apify_actor=env("APIFY_ACTOR", "apify~google-search-scraper"),
         walkway_cm=float(env("ROOMFIT_WALKWAY_CM", "60")),
         over_budget_tolerance=float(env("ROOMFIT_OVER_BUDGET_TOLERANCE", "0.15")),
-        telegram_bot_token=env("TELEGRAM_BOT_TOKEN") or None,
-        telegram_webhook_secret=env("TELEGRAM_WEBHOOK_SECRET") or None,
-        public_base_url=(env("PUBLIC_BASE_URL") or "").rstrip("/") or None,
         max_upload_mb=int(env("ROOMFIT_MAX_UPLOAD_MB", "300")),
     )

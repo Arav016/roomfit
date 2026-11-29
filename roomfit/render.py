@@ -2,7 +2,7 @@
 
 A proposed layout shows the new item in a highlight colour. Each piece that has
 to move is drawn as a dashed ghost where it is now, plus an arrow to where it goes.
-PNG output works for both the web UI and Telegram.
+PNG output, so the chat can show it inline and you can save or share it.
 """
 
 from __future__ import annotations

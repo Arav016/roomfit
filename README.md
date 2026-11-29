@@ -1,7 +1,9 @@
 # RoomFit
 
-**A personal shopping agent that knows your room.** Film your room on your phone and
-RoomFit builds a 3D model of it. Then text it *"find me a desk under $200"*. It hunts this
+**Live demo: https://roomfit-b6t4f.sprites.app**
+
+**A personal shopping agent that knows your room.** Film your room on your phone and upload
+it, and RoomFit builds a 3D model of it. Then ask it *"find me a desk under $200"*. It hunts this
 week's Black Friday deals, checks every product against your room with a geometric fit
 engine, and tells you straight:
 
@@ -21,7 +23,7 @@ Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/). It runs on a
 
 ```
  phone video ──► keyframes ──► Claude vision ──► room model (cm) ──► 3D viewer
-   (web / Telegram)  (sharpest per segment)   (schema-constrained)    (three.js)
+   (web upload)      (sharpest per segment)   (schema-constrained)    (three.js)
                                                    │
  "desk under $200" ──► agent (Claude tool loop) ───┤
                           │                        ▼
@@ -41,7 +43,6 @@ Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/). It runs on a
 | [agent.py](roomfit/agent.py) | Claude tool-use loop with `find_furniture`, `check_item_fit`, `update_room` ("the wardrobe is built in", "the room is 3.2 m wide") and `show_layout`. Budget labels and fit verdicts come from code, and the agent reports them as-is. |
 | [render.py](roomfit/render.py) | Floor-plan PNGs: the new item in orange, moved pieces as dashed ghosts with arrows to their new spots, and the moves written out underneath. |
 | [web/](roomfit/web/) | Web UI: upload a video, explore the 3D model, chat with the agent, open any proposed layout in 3D. |
-| [channels/telegram.py](roomfit/channels/telegram.py) | "Text my agent": send the bot a room video, then message it. Replies arrive as text plus layout pictures. |
 | [sprite.py](roomfit/sprite.py) | Keeps the Sprite awake through the Sprite tasks API while a scan or deal hunt runs. |
 
 ### Why Sprites
@@ -84,11 +85,6 @@ Create `.env.sprite` in the repo root (it's gitignored). See [.env.example](.env
 ```ini
 ROOMFIT_ACCESS_TOKEN=pick-a-long-random-string   # the URL will be public, so keep strangers out
 ROOMFIT_PRODUCT_SOURCE=web
-# Optional Telegram channel (step 5):
-# TELEGRAM_BOT_TOKEN=123456:ABC...
-# TELEGRAM_WEBHOOK_SECRET=long_random_letters_digits_underscores
-# TELEGRAM_ALLOWED_CHAT_IDS=your_chat_id
-# PUBLIC_BASE_URL=https://roomfit-xxxx.sprites.app
 ```
 
 ### 4. Deploy
@@ -104,22 +100,6 @@ room).
 
 Logs: `sprite exec -- tail -f /.sprite/logs/services/roomfit.log`
 
-### 5. Text your agent (Telegram, optional)
-
-1. Message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token into `.env.sprite`.
-2. Set `PUBLIC_BASE_URL` to the sprite URL, and pick a `TELEGRAM_WEBHOOK_SECRET`.
-3. Redeploy, then register the webhook:
-   ```bash
-   ./deploy/deploy.sh roomfit
-   sprite exec -- bash -c 'cd ~/roomfit && .venv/bin/python -m roomfit.channels.telegram set-webhook'
-   ```
-4. Send `/start` to your bot. It replies with your chat id. Put that id in
-   `TELEGRAM_ALLOWED_CHAT_IDS` and redeploy, so only you can use it.
-
-Then send the bot a 30-60 s video of your room (Telegram caps bot downloads at 20 MB), and
-ask away: *"bookshelf under $80"*, *"will a 210 x 95 cm sofa fit?"*, *"the armchair is
-gone now"*.
-
 ---
 
 ## Run locally
@@ -129,7 +109,7 @@ python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activa
 pip install -e ".[dev]"
 export ANTHROPIC_API_KEY=sk-ant-...               # off a Sprite, use a key directly
 uvicorn roomfit.web.app:app --reload --port 8080
-pytest                                            # 39 tests, no network or API key needed
+pytest                                            # 41 tests, no network or API key needed
 ```
 
 Set `ROOMFIT_PRODUCT_SOURCE=demo` to try the fit engine and UI against the bundled fake

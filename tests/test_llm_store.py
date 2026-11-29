@@ -43,10 +43,10 @@ def test_discover_gateway_off_sprite_returns_none(monkeypatch):
 def test_room_and_chat_roundtrip(tmp_path, monkeypatch, bedroom):
     store.save_room(bedroom)
     assert store.load_room(bedroom.id).objects[0].name == "Queen bed"
-    chat = store.load_chat("telegram:42")
+    chat = store.load_chat("web-42")
     chat["history"].append({"role": "user", "content": "hi"})
     store.save_chat(chat)
-    assert store.load_chat("telegram:42")["history"][0]["content"] == "hi"
+    assert store.load_chat("web-42")["history"][0]["content"] == "hi"
 
 
 def test_gateway_client_sends_no_auth_headers(monkeypatch):

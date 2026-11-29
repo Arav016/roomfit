@@ -67,8 +67,7 @@ def health() -> dict:
     s = get_settings()
     return {"ok": True, "on_sprite": on_sprite(), "product_source": s.product_source,
             "models": {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model},
-            "auth_required": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN")),
-            "telegram": bool(s.telegram_bot_token)}
+            "auth_required": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN"))}
 
 
 @app.get("/api/usage", dependencies=[Depends(require_token)])
@@ -215,7 +214,7 @@ def chat(body: ChatIn) -> dict:
 
 @app.get("/layouts/{layout_id}.png")
 def layout_png(layout_id: str) -> FileResponse:
-    # Unguessable ids, served without the token so Telegram and <img> tags can load them.
+    # Unguessable ids, served without the token so <img> tags and shared links can load them.
     p = store.layout_png_path(layout_id)
     if not p.exists():
         raise HTTPException(404, "layout not found")
@@ -228,11 +227,3 @@ def layout_meta(layout_id: str) -> dict:
     if meta is None:
         raise HTTPException(404, "layout not found")
     return meta
-
-
-# --- Telegram (optional) ------------------------------------------------
-
-if get_settings().telegram_bot_token:
-    from ..channels.telegram import router as telegram_router
-
-    app.include_router(telegram_router)
