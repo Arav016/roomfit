@@ -45,6 +45,9 @@ def test_sample_room_chat_and_layout(monkeypatch):
     r = c.post("/api/chat", json={"chat_key": "abcd1234", "message": "will a 150 cm sofa fit?"}).json()
     assert r["text"] == "It fits."
     assert r["layouts"], "a fitting item should come with its layout"
+    card = r["cards"][0]
+    assert card["title"] == "Sofa" and card["fit"]["status"] in ("fits", "fits_with_rearrangement")
+    assert card["fit"]["layout_id"] == r["layouts"][0]["id"]
     lay = r["layouts"][0]
     assert c.get(lay["url"]).headers["content-type"] == "image/png"
     meta = c.get(f"/api/layouts/{lay['id']}").json()

@@ -47,8 +47,8 @@ How you answer (this matters most):
 - If nothing fits, say so plainly: "I checked N <things> on sale right now and none of them fit your room", then why (too deep for the free wall, too tall, and so on), and what size would fit. Never soften this into a maybe.
 - Mention products whose dimensions weren't listed only as a short "couldn't verify" note. Never present them as fitting.
 - If the fit tool warns that a fit is tight or the item may not fit through the door, pass that on.
-- For each option give: name, price (and the original price if on sale), retailer, link, and one line on where it goes.
-- Keep it short and skimmable: plain text, short lines, "-" bullets, no tables, no markdown headings. At most 5 options unless asked for more.
+- The website shows a price tag for every product you checked, with its price, discount, link, size and fit verdict, so don't repeat those details. Your message is the summary on top: 2-6 short lines. Say how many you checked, what the best pick is and why, what has to move for it, and anything over budget or tight.
+- Plain text, short lines, "-" bullets if needed, no tables, no markdown headings, no links.
 - If there's no room scan yet, tell the owner to upload a video walking slowly around the room (with "Scan my room": corners, doors and windows, about 30-60 seconds), and offer to search anyway without checking fit.
 - Be honest about uncertainty: the room model comes from a video, so it is accurate to about the stated +/- cm."""
 
@@ -158,6 +158,7 @@ class AgentReply:
     text: str
     layouts: list[str] = field(default_factory=list)
     room_id: str | None = None
+    cards: list[dict] = field(default_factory=list)  # every product checked this turn, for the UI
 
 
 class Session:
@@ -167,6 +168,7 @@ class Session:
         self.chat = store.load_chat(chat_key)
         self.room: Room | None = store.load_room(self.chat["room_id"]) if self.chat.get("room_id") else None
         self.layouts: list[str] = []
+        self.cards: list[dict] = []
         self.produced_rearrangements: list[str] = []
         self.produced_fits: list[str] = []
         self.searches = 0
@@ -234,6 +236,15 @@ class Session:
                     note += f" - {b.text(currency)}"
                 row["fit"] = self._fit_and_render(checker, spec, p.title, note)
             rows.append(row)
+            self.cards.append(row)
+
+        for p in found.without_dims[:5]:
+            b = check_budget(p.price, budget, tol)
+            if b.status != "over_budget":
+                self.cards.append(_product_row(p, b.text(currency)) | {
+                    "budget_status": b.status,
+                    "fit": {"status": "unverified",
+                            "summary": "The listing doesn't give dimensions, so I can't check the fit."}})
 
         order = {"fits": 0, "fits_with_rearrangement": 1, "unknown": 2, "does_not_fit": 3}
         border = {"within_budget": 0, "no_budget": 0, "slightly_over_budget": 1}
@@ -259,8 +270,14 @@ class Session:
             return {"error": "No room scanned yet."}
         checker = FitChecker(self.room, walkway=self.settings.walkway_cm)
         spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"])
-        return self._fit_and_render(checker, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
+        fit = self._fit_and_render(checker, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
                                                                  f"{args['height_cm']:.0f} cm")
+        self.cards.append({"product_id": f"custom-{len(self.cards)}", "title": args["name"], "retailer": "", "url": "",
+                           "price": None, "currency": "USD", "original_price": None, "discount_pct": None,
+                           "deal_note": "", "budget": "", "budget_status": "no_budget", "source": "custom",
+                           "dimensions": f"{args['width_cm']:.0f} W x {args['depth_cm']:.0f} D x "
+                                         f"{args['height_cm']:.0f} H cm", "fit": fit})
+        return fit
 
     def update_room(self, args: dict) -> dict:
         if self.room is None:
@@ -395,4 +412,4 @@ def run_agent(chat_key: str, user_text: str) -> AgentReply:
     if sess.room:
         sess.chat["room_id"] = sess.room.id
     store.save_chat(sess.chat)
-    return AgentReply(text=final_text, layouts=sess.layouts[:4], room_id=sess.chat.get("room_id"))
+    return AgentReply(text=final_text, layouts=sess.layouts[:4], room_id=sess.chat.get("room_id"), cards=sess.cards)

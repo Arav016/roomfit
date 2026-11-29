@@ -167,6 +167,17 @@ async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...),
     return {"job_id": job_id}
 
 
+@app.get("/api/jobs/{job_id}/frames/{index}.jpg", dependencies=[Depends(require_token)])
+def job_frame(job_id: str, index: int) -> FileResponse:
+    """The keyframes picked from the video, so the scan screen can show what's being measured."""
+    if not re.fullmatch(r"job_[0-9a-f]{10}", job_id) or not 0 <= index < 100:
+        raise HTTPException(404, "frame not found")
+    p = get_settings().data_dir / "uploads" / job_id / "frames" / f"{index:02d}.jpg"
+    if not p.exists():
+        raise HTTPException(404, "frame not found")
+    return FileResponse(p, media_type="image/jpeg")
+
+
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
 def job(job_id: str) -> dict:
     j = store.load_job(job_id)
@@ -206,8 +217,9 @@ def chat(body: ChatIn) -> dict:
     except LLMNotConfigured as exc:
         raise HTTPException(503, str(exc)) from exc
     except Refused as exc:
-        return {"text": f"I can't help with that one: {exc}", "layouts": [], "room_id": None}
-    return {"text": reply.text, "layouts": [_layout_view(l) for l in reply.layouts], "room_id": reply.room_id}
+        return {"text": f"I can't help with that one: {exc}", "layouts": [], "room_id": None, "cards": []}
+    return {"text": reply.text, "layouts": [_layout_view(l) for l in reply.layouts], "room_id": reply.room_id,
+            "cards": reply.cards}
 
 
 # --- layouts ------------------------------------------------------------
