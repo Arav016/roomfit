@@ -65,7 +65,8 @@ const withToken = (url) => (state.token ? `${url}${url.includes("?") ? "&" : "?"
 
 async function loadRooms(selectId, { intro = false } = {}) {
   state.rooms = await api("/api/rooms");
-  const id = selectId || state.room?.id;
+  // Open the room asked for, else the current one, else your most recent own room.
+  const id = selectId || state.room?.id || state.rooms.find((r) => !r.shared)?.id;
   if (!id) return showHero();
   await showRoom(id, { intro });
 }
@@ -189,13 +190,17 @@ $("heroSample").addEventListener("click", useSample);
 
 async function placeLayout(layoutId, card) {
   const meta = await api(`/api/layouts/${layoutId}`);
+  if (meta.room_id && meta.room_id !== state.room?.id) {
+    // The layout is for another of your rooms: go there first.
+    await loadRooms(meta.room_id);
+  }
   state.shown = layoutId;
   model.showProposal(meta);
   document.querySelectorAll(".tag").forEach((t) => t.classList.toggle("is-shown",
     t.dataset.layout === layoutId || Boolean(t.querySelector(`.opt[data-layout="${layoutId}"]`))));
   document.querySelectorAll(".opt").forEach((o) => o.classList.toggle("is-shown", o.dataset.layout === layoutId));
   const price = card?.price != null ? `${money(card.price, card.currency)}, ` : "";
-  $("proposalTitle").textContent = meta.title;
+  $("proposalTitle").textContent = meta.room_name && state.rooms.length > 2 ? `${meta.title} in ${meta.room_name}` : meta.title;
   $("proposalText").textContent = `${price}${sentence(meta.fit?.summary || "")}`;
   const link = $("proposalLink");
   link.hidden = !card?.url;
@@ -264,9 +269,28 @@ function tagFor(card) {
   const fit = card.fit || {};
   let line = fit.summary || "";
   if (v === "no" && fit.reasons?.length) line = fit.reasons.join(". ");
+  if (fit.other_rooms?.length && fit.room_name) t.append(el("p", "tag-room", fit.room_name));
   t.append(el("p", "tag-verdict", sentence(line.replace(/^Does not fit:\s*/i, ""))));
   if (v === "over") t.append(el("p", "tag-budget", sentence(card.budget.replace("OVER", "over"))));
   for (const w of fit.warnings || []) t.append(el("p", "tag-warn", sentence(w)));
+  if (fit.other_rooms?.length) {
+    // How it does in the owner's other rooms
+    const box = el("div", "tag-options");
+    box.append(el("p", "tag-options-title", "Your other rooms"));
+    for (const r of fit.other_rooms) {
+      const ok = r.status !== "does_not_fit";
+      const b = el(ok && r.layout_id ? "button" : "div", `opt${ok ? "" : " opt-no"}`);
+      if (b.tagName === "BUTTON") {
+        b.type = "button";
+        b.dataset.layout = r.layout_id;
+        b.addEventListener("click", () => placeLayout(r.layout_id, card));
+      }
+      const verdictText = ok ? sentence((r.summary || "").replace(/^Fits\s+/, "")) : "Doesn't fit here.";
+      b.append(el("b", null, r.room_name), el("span", null, verdictText));
+      box.append(b);
+    }
+    t.append(box);
+  }
   const others = (fit.options || []).filter((o) => o.layout_id);
   if (others.length) {
     // Other sensible ways to place it, e.g. a TV on furniture or on a stand you'd add

@@ -37,6 +37,7 @@ How you work:
 - For "find me a <thing> under <budget>" requests, call find_furniture. It searches live deals, then checks every product against the room model with a geometric fit engine. Its verdicts and budget labels are the ground truth: never contradict them or round them in your favour.
 - Searching costs money. Search once per request. If find_furniture returns an error, tell the owner plainly instead of retrying. Never repeat the same search.
 - If the owner gives exact dimensions or a specific product, use check_item_fit.
+- The owner may have several rooms (each scanned separately, e.g. "Bedroom, 1st floor"). Their room names are in the context line. If they mean a particular room, pass room="<name>"; if they ask where something would fit, or which room suits it, pass room="all" (fit checks are free; it's still one deal search). Use switch_room when they want to work on another room. Say which room each answer is about.
 - If the owner corrects the room ("the room is actually 3.2 m wide", "the desk is gone", "the wardrobe is built in"), apply it with update_room before searching again.
 - When you recommend an option that needs furniture moved, ALWAYS call show_layout for it, so the owner sees what you mean. Also show the layout for the top option that fits as-is.
 
@@ -59,6 +60,19 @@ How you answer (this matters most):
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "list_rooms",
+        "description": "List the owner's rooms (name, size, pieces) and which one is active.",
+        "strict": True,
+        "input_schema": {"type": "object", "additionalProperties": False, "properties": {}, "required": []},
+    },
+    {
+        "name": "switch_room",
+        "description": "Make another of the owner's rooms the active one (the website switches to it too).",
+        "strict": True,
+        "input_schema": {"type": "object", "additionalProperties": False, "required": ["room"],
+                         "properties": {"room": {"type": "string", "description": "room name or id"}}},
+    },
+    {
         "name": "get_room",
         "description": "Get the owner's current room model: size, doors, windows and furniture with positions (cm).",
         "strict": True,
@@ -73,8 +87,11 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["category", "description", "budget", "currency"],
+            "required": ["category", "description", "budget", "currency", "room"],
             "properties": {
+                "room": {"type": ["string", "null"],
+                         "description": "which of the owner's rooms: a name like 'bedroom upstairs', 'all' to "
+                                        "check every room, or null for the active room"},
                 "category": {"type": "string", "description": "e.g. desk, sofa, bookshelf, dresser, bed, wardrobe"},
                 "description": {"type": "string", "description": "the owner's wording plus any style or size wishes"},
                 "budget": {"type": ["number", "null"], "description": "maximum price, or null if none given"},
@@ -84,13 +101,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "check_item_fit",
-        "description": "Check whether an item with known dimensions fits in the room.",
+        "description": "Check whether an item with known dimensions fits in a room (or in every room).",
         "strict": True,
         "input_schema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["name", "category", "width_cm", "depth_cm", "height_cm"],
+            "required": ["name", "category", "width_cm", "depth_cm", "height_cm", "room"],
             "properties": {
+                "room": {"type": ["string", "null"],
+                         "description": "which of the owner's rooms: a name like 'bedroom upstairs', 'all' to "
+                                        "check every room, or null for the active room"},
                 "name": {"type": "string"},
                 "category": {"type": "string"},
                 "width_cm": {"type": "number", "description": "side to side as you face its front"},
@@ -157,6 +177,17 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# Which rooms each kind of furniture naturally belongs in, by words in the room's name.
+ROOM_AFFINITY: dict[str, tuple[str, ...]] = {
+    "sofa": ("living", "lounge", "family", "den"), "chair": ("living", "lounge", "bedroom", "study"),
+    "tv": ("living", "lounge", "family", "bedroom", "den"), "tv_stand": ("living", "lounge", "family", "bedroom"),
+    "media_console": ("living", "lounge", "family"), "bed": ("bedroom", "guest"),
+    "nightstand": ("bedroom", "guest"), "wardrobe": ("bedroom", "guest"), "dresser": ("bedroom", "guest"),
+    "desk": ("study", "office", "bedroom"), "bookshelf": ("study", "office", "living", "lounge"),
+    "dining_table": ("dining", "kitchen"), "table": ("dining", "kitchen", "living"),
+}
+
+
 @dataclass
 class AgentReply:
     text: str
@@ -188,26 +219,99 @@ class Session:
             return {"error": "No room scanned yet. Ask the owner to send a video of the room."}
         return self.room.summary()
 
-    def _save_layout(self, res, out: dict, title: str, price_note: str) -> str:
-        png = render_layout(self.room, res, title[:40], price_note)
-        after = apply_result(self.room, res, title)
-        return store.save_layout(png, {"room_id": self.room.id, "owner": self.owner, "title": title,
-                                       "price_note": price_note, "fit": out, "room_after": after.model_dump()})
+    # -- rooms ---------------------------------------------------------------
 
-    def _fit_and_render(self, checker: FitChecker, spec: ItemSpec, title: str, price_note: str) -> dict:
+    def _my_rooms(self) -> list[Room]:
+        """The owner's rooms; the shared sample only while they're using it."""
+        rooms = store.list_rooms(self.owner) if self.owner else []
+        if self.room is not None and all(r.id != self.room.id for r in rooms):
+            rooms.append(self.room)
+        return rooms
+
+    def _resolve(self, ref: str | None) -> list[Room] | dict:
+        """Which room(s) a request is about: the active one, a named one, or all of them."""
+        if not ref or not ref.strip():
+            return [self.room] if self.room else {"error": "No room scanned yet."}
+        ref_l = ref.strip().lower()
+        rooms = self._my_rooms()
+        if ref_l in ("all", "all rooms", "every room", "any", "any room", "*"):
+            return rooms or {"error": "No room scanned yet."}
+        hit = next((r for r in rooms if r.id == ref or r.name.lower() == ref_l), None)
+        if hit is None:
+            words = [w for w in ref_l.replace(",", " ").split() if len(w) > 2]
+            scored = sorted(((sum(w in r.name.lower() for w in words), r) for r in rooms), key=lambda t: -t[0])
+            if scored and scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+                hit = scored[0][1]
+        if hit is None:
+            names = ", ".join(r.name for r in rooms) or "none yet"
+            return {"error": f"No room matching '{ref}'. Their rooms: {names}."}
+        return [hit]
+
+    def list_rooms(self, _: dict) -> dict:
+        return {"rooms": [{"id": r.id, "name": r.name, "size_cm": f"{r.width:.0f} x {r.depth:.0f}",
+                           "pieces": len(r.objects), "active": self.room is not None and r.id == self.room.id}
+                          for r in self._my_rooms()]}
+
+    def switch_room(self, args: dict) -> dict:
+        rooms = self._resolve(args.get("room"))
+        if isinstance(rooms, dict):
+            return rooms
+        if len(rooms) != 1:
+            return {"error": "Name one room to switch to."}
+        self.room = rooms[0]
+        self.chat["room_id"] = self.room.id
+        return {"ok": True, "active_room": self.room.name, "room": self.room.summary()}
+
+    def _save_layout(self, res, out: dict, title: str, price_note: str, room: Room | None = None) -> str:
+        room = room or self.room
+        png = render_layout(room, res, title[:40], price_note)
+        after = apply_result(room, res, title)
+        return store.save_layout(png, {"room_id": room.id, "room_name": room.name, "owner": self.owner,
+                                       "title": title, "price_note": price_note, "fit": out,
+                                       "room_after": after.model_dump()})
+
+    def _fit_rooms(self, rooms: list[Room], spec: ItemSpec, title: str, price_note: str) -> dict:
+        """Fit-check in each room. The best room's verdict leads; the others ride along."""
+        rank = {"fits": 0, "fits_with_rearrangement": 1, "does_not_fit": 2}
+        results = []
+        for room in rooms:
+            checker = FitChecker(room, walkway=self.settings.walkway_cm)
+            fit = self._fit_and_render(checker, ItemSpec(spec.name, spec.width, spec.depth, spec.height,
+                                                         spec.category), title, price_note, room=room)
+            fit["room_id"], fit["room_name"] = room.id, room.name
+            results.append(fit)
+        active = self.room.id if self.room else None
+        suits = ROOM_AFFINITY.get(spec.category, ())
+        results.sort(key=lambda f: (
+            rank.get(f["status"], 3),
+            not any(w in f["room_name"].lower() for w in suits),  # a sofa belongs in the living room
+            -(f.get("spare_cm") or 0),
+            f["room_id"] != active))
+        best = results[0]
+        if len(results) > 1:
+            best["other_rooms"] = [{"room_id": f["room_id"], "room_name": f["room_name"], "status": f["status"],
+                                    "summary": f["summary"], "layout_id": f.get("layout_id")} for f in results[1:]]
+        return best
+
+    def _fit_and_render(self, checker: FitChecker, spec: ItemSpec, title: str, price_note: str,
+                        room: Room | None = None) -> dict:
+        room = room or self.room
         res = checker.check(spec)
-        out = res.to_dict(self.room)
+        out = res.to_dict(room)
         if res.status != "does_not_fit":
-            layout_id = self._save_layout(res, out, title, price_note)
+            layout_id = self._save_layout(res, out, title, price_note, room)
             out["layout_id"] = layout_id
             bucket = self.produced_rearrangements if res.status == "fits_with_rearrangement" else self.produced_fits
             bucket.append(layout_id)
             # Other sensible ways to place it (a TV: mounted, on furniture, on a stand you'd add)
             for opt, opt_out in zip(res.options, out.get("options", [])):
-                opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note)
+                opt_out["layout_id"] = self._save_layout(opt, opt_out, title, price_note, room)
         return out
 
     def find_furniture(self, args: dict) -> dict:
+        targets = self._resolve(args.get("room")) if (args.get("room") or self.room) else []
+        if isinstance(targets, dict):
+            return targets
         budget = args.get("budget")
         currency = (args.get("currency") or "USD").upper()
         key = json.dumps([args["category"].strip().lower(), args["description"].strip().lower(), budget, currency])
@@ -230,7 +334,6 @@ class Session:
                           "without_dims": [p.model_dump() for p in found.without_dims]}
         self.chat["search_cache"] = dict(list(cache.items())[-5:])
         tol = self.settings.over_budget_tolerance
-        checker = FitChecker(self.room, walkway=self.settings.walkway_cm) if self.room else None
         rows: list[dict] = []
         way_over = 0
         for p in found.products:
@@ -240,14 +343,14 @@ class Session:
                 continue
             row = _product_row(p, b.text(currency))
             row["budget_status"] = b.status
-            if checker is None:
+            if not targets:
                 row["fit"] = {"status": "unknown", "summary": "No room scan yet, so fit wasn't checked."}
             else:
                 spec = ItemSpec(p.title, p.width_cm, p.depth_cm, p.height_cm, args["category"])
                 note = f"${p.price:,.0f}" if currency == "USD" else f"{currency} {p.price:,.0f}"
                 if b.status != "within_budget" and b.status != "no_budget":
                     note += f" - {b.text(currency)}"
-                row["fit"] = self._fit_and_render(checker, spec, p.title, note)
+                row["fit"] = self._fit_rooms(targets, spec, p.title, note)
             rows.append(row)
             self.cards.append(row)
 
@@ -273,18 +376,19 @@ class Session:
             "fit_counts": {k: sum(1 for r in rows if r["fit"]["status"] == k)
                            for k in ("fits", "fits_with_rearrangement", "does_not_fit")},
         }
-        if self.room:
-            result["room_uncertainty_cm"] = self.room.uncertainty_cm
+        if targets:
+            result["rooms_checked"] = [r.name for r in targets]
+            result["room_uncertainty_cm"] = max(r.uncertainty_cm for r in targets)
         self.chat["last_results"] = {"category": args["category"], "results": rows}
         return result
 
     def check_item_fit(self, args: dict) -> dict:
-        if self.room is None:
-            return {"error": "No room scanned yet."}
-        checker = FitChecker(self.room, walkway=self.settings.walkway_cm)
+        targets = self._resolve(args.get("room"))
+        if isinstance(targets, dict):
+            return targets
         spec = ItemSpec(args["name"], args["width_cm"], args["depth_cm"], args["height_cm"], args["category"])
-        fit = self._fit_and_render(checker, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
-                                                                 f"{args['height_cm']:.0f} cm")
+        fit = self._fit_rooms(targets, spec, args["name"], f"{args['width_cm']:.0f} x {args['depth_cm']:.0f} x "
+                                                           f"{args['height_cm']:.0f} cm")
         self.cards.append({"product_id": f"custom-{len(self.cards)}", "title": args["name"], "retailer": "", "url": "",
                            "price": None, "currency": "USD", "original_price": None, "discount_pct": None,
                            "deal_note": "", "budget": "", "budget_status": "no_budget", "source": "custom",
@@ -372,18 +476,20 @@ def _product_row(p: Product, budget_text: str) -> dict:
     }
 
 
-def _context_line(room: Room | None) -> str:
+def _context_line(room: Room | None, rooms: list[Room] | None = None) -> str:
     if room is None:
         return "[No room scanned yet for this owner.]"
+    others = [r.name for r in (rooms or []) if r.id != room.id]
+    extra = f" Their other rooms: {', '.join(others)}." if others else ""
     return (f"[Active room: {room.name}, {room.width:.0f} x {room.depth:.0f} cm, "
-            f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.]")
+            f"{len(room.objects)} pieces of furniture, measurements +/-{room.uncertainty_cm:.0f} cm.{extra}]")
 
 
 def run_agent(chat_key: str, user_text: str, owner: str | None = None) -> AgentReply:
     sess = Session(chat_key, owner)
     history = sess.chat.get("history", [])[-HISTORY_TURNS * 2:]
     messages: list[dict] = [{"role": h["role"], "content": h["content"]} for h in history]
-    messages.append({"role": "user", "content": f"{_context_line(sess.room)}\n\n{user_text}"})
+    messages.append({"role": "user", "content": f"{_context_line(sess.room, sess._my_rooms())}\n\n{user_text}"})
 
     final_text = ""
     for _ in range(MAX_TURNS):
