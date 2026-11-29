@@ -154,12 +154,16 @@ def _ask(messages: list[dict]):
         "scan",
         stream=True,  # a long call; streaming keeps the gateway connection alive
         max_retries=1,  # a retried scan pays again for the whole video
-        max_tokens=20000,
+        max_tokens=32000,
         system=SYSTEM,
         messages=messages,
-        output_config={"effort": "high", "format": {"type": "json_schema", "schema": ROOM_SCHEMA}},
+        # The frame log and layout notes are the reasoning, written out; medium effort
+        # keeps hidden thinking from eating the output budget.
+        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": ROOM_SCHEMA}},
     )
     ensure_not_refused(msg)
+    if getattr(msg, "stop_reason", None) == "max_tokens":
+        raise ValueError("The room description ran too long. Try a shorter video.")
     return json.loads(text_of(msg)), msg
 
 
