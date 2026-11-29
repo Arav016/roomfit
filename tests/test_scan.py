@@ -153,3 +153,16 @@ def test_frame_count_follows_video_length(tmp_path):
     _video(p, frames=90)
     frames = extract_keyframes(p)  # 3 s of video: the minimum, capped by what's there
     assert 1 <= len(frames) <= 12 and len({f.index for f in frames}) == len(frames)
+
+
+def test_walk_in_description_anchors_left_and_right(monkeypatch):
+    from roomfit.scan.frames import Frame
+    calls = []
+    monkeypatch.setattr(reconstruct, "create_message", lambda *a, **kw: calls.append(kw) or SimpleNamespace(
+        stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(SCAN_JSON))]))
+    ok, jpg = cv2.imencode(".jpg", np.full((40, 40, 3), 128, np.uint8))
+    reconstruct.reconstruct_room([Frame(0, 0, 1.0, jpg.tobytes())], layout="Left: a tall table. Right: a wall.")
+    prompt = calls[0]["messages"][0]["content"][-1]["text"]
+    assert "Left: a tall table" in prompt and "means the west side" in prompt
+    assert "entrance" in prompt and "SOUTH" in prompt
+    assert "mirrored" in calls[1]["messages"][2]["content"][1]["text"].lower()

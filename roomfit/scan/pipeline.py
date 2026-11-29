@@ -23,7 +23,7 @@ def _status(job_id: str, **fields) -> None:
 
 
 def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = None,
-             chat_key: str | None = None, owner: str | None = None) -> str | None:
+             chat_key: str | None = None, owner: str | None = None, layout: str = "") -> str | None:
     """Extract frames, reconstruct, save. Returns the new room id, or None on failure."""
     with keep_awake("roomfit-scan"):
         try:
@@ -40,7 +40,7 @@ def run_scan(job_id: str, media: list[Path], hint: str = "", name: str | None = 
 
             _status(job_id, state="reconstructing", frames=len(frames),
                     message=f"Measuring your room from {len(frames)} frames (this takes a minute or two)...")
-            room, warning = reconstruct_room(frames, user_hint=hint, name=name)
+            room, warning = reconstruct_room(frames, user_hint=hint, name=name, layout=layout)
             if warning:
                 room.notes = f"{warning} {room.notes}".strip()
             room.owner = owner  # private to whoever uploaded the video

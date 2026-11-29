@@ -209,7 +209,8 @@ def sample_preview() -> dict:
 
 @app.post("/api/scan")
 async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...), hint: str = Form(""),
-               name: str = Form(""), owner: str = Depends(owner_id), level: str = Depends(tier)) -> dict:
+               name: str = Form(""), layout: str = Form(""), owner: str = Depends(owner_id),
+               level: str = Depends(tier)) -> dict:
     blocked = budget.check(owner, level, budget.SCAN_ESTIMATE)
     if blocked:
         raise HTTPException(429, blocked)
@@ -235,12 +236,13 @@ async def scan(background: BackgroundTasks, files: list[UploadFile] = File(...),
     if not saved:
         raise HTTPException(400, "no files")
     store.save_job(job_id, {"id": job_id, "owner": owner, "state": "queued", "message": "Upload received."})
-    background.add_task(_scan_as, level, job_id, saved, hint, name or None, _chat_key(owner), owner)
+    background.add_task(_scan_as, level, job_id, saved, hint[:300], name or None, _chat_key(owner), owner,
+                        layout[:1000])
     return {"job_id": job_id}
 
 
 def _scan_as(level: str, job_id: str, *args) -> None:
-    owner = args[-1]
+    owner = args[4]  # media, hint, name, chat_key, owner, layout
     with budget.spending_as(owner, level):
         try:
             run_scan(job_id, *args)

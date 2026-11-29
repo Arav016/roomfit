@@ -161,6 +161,11 @@ button { cursor: pointer; }
 }
 .ticket h2 { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -.02em; margin: 0; }
 .ticket-dims { font-family: var(--dims); font-weight: 600; font-size: 34px; line-height: 1.1; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.ticket-actions, .edit-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.edit-tools { display: grid; gap: 10px; }
+.edit-help { margin: 0; color: var(--ink-2); font-size: 14px; }
+.edit-row .btn-tape { margin-left: auto; }
+.obj3d.is-picked { opacity: 1; background: var(--tape); color: #fff; }
 .ticket-meta { margin: 0 0 12px; color: var(--ink-2); font-size: 14px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 14px; font-size: 13px; color: var(--ink-2); }
 .key { display: inline-flex; align-items: center; gap: 6px; }
@@ -303,8 +308,8 @@ dialog::backdrop { background: rgba(27, 35, 31, .45); backdrop-filter: blur(3px)
 .tips { margin: 0; padding-left: 18px; color: var(--ink-2); }
 .tips li { margin-bottom: 4px; }
 .field { display: grid; gap: 5px; font-weight: 600; font-size: 14px; }
-.field input { border: 1.5px solid var(--foam-2); border-radius: 6px; background: #fff; padding: 9px 11px; font-weight: 400; }
-.field input:focus { outline: none; border-color: var(--tape); }
+.field input, .field textarea { border: 1.5px solid var(--foam-2); border-radius: 6px; background: #fff; padding: 9px 11px; font: inherit; font-weight: 400; resize: vertical; }
+.field input:focus, .field textarea:focus { outline: none; border-color: var(--tape); }
 .optional { font-weight: 400; color: var(--ink-3); }
 .scan-side .btn { align-self: flex-start; }
 .private-note { margin: auto 0 0; font-size: 13.5px; color: var(--ink-2); }

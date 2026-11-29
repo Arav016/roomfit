@@ -71,7 +71,22 @@
       <span class="key key-moved">Moves</span>
       <span class="key key-fixed">Built in</span>
     </div>
-    <button class="btn btn-quiet btn-small" id="ticketScan">Scan another room</button>
+    <div class="ticket-actions" id="ticketActions">
+      <button class="btn btn-quiet btn-small" id="ticketFix" hidden>Fix layout</button>
+      <button class="btn btn-quiet btn-small" id="ticketScan">Scan another room</button>
+    </div>
+    <div class="edit-tools" id="editTools" hidden>
+      <p class="edit-help" id="editHelp">Drag pieces to where they really are. Click one to rotate or remove it.</p>
+      <div class="edit-row">
+        <button class="btn btn-quiet btn-small" id="editFlip" title="Swap the left and right sides of the room">Flip left-right</button>
+        <button class="btn btn-quiet btn-small" id="editRotate" disabled>Rotate</button>
+        <button class="btn btn-quiet btn-small" id="editRemove" disabled>Remove</button>
+      </div>
+      <div class="edit-row">
+        <button class="btn btn-quiet btn-small" id="editCancel">Cancel</button>
+        <button class="btn btn-tape btn-small" id="editSave">Save layout</button>
+      </div>
+    </div>
   </aside>
 
   <!-- Proposal bar: shown while a deal is placed in the room -->
@@ -134,6 +149,9 @@
           </ul>
           <label class="field">Room name
             <input id="scanName" placeholder="Bedroom">
+          </label>
+          <label class="field">What's where, as you walk in <span class="optional">(optional, but it helps a lot)</span>
+            <textarea id="scanLayout" rows="2" maxlength="1000" placeholder="Left: a tall table with stools. Right: a wall. Ahead: a sofa facing a TV."></textarea>
           </label>
           <label class="field">A measurement you know <span class="optional">(optional)</span>
             <input id="scanHint" placeholder="The window wall is 3.4 m">

@@ -394,6 +394,10 @@ export class Maquette {
     this.pointer = new THREE.Vector2(9, 9);
     this.renderer.domElement.addEventListener("pointermove", (e) => this._hover(e));
     this.renderer.domElement.addEventListener("pointerleave", () => this._hideTip());
+    // Capture phase, so a drag on a piece wins over the camera controls.
+    this.renderer.domElement.addEventListener("pointerdown", (e) => this._editDown(e), { capture: true });
+    addEventListener("pointermove", (e) => this._editMove(e));
+    addEventListener("pointerup", () => this._editUp());
 
     this.ready = true;
     new ResizeObserver(() => this._resize()).observe(this.stage);
@@ -877,7 +881,117 @@ export class Maquette {
     this.tip.append(b, s);
     this.tip.style.left = `${e.clientX}px`;
     this.tip.style.top = `${e.clientY}px`;
-    this.renderer.domElement.style.cursor = "help";
+    this.renderer.domElement.style.cursor = this.editing ? "grab" : "help";
+  }
+
+  // ---- fixing the layout by hand
+  startEdit(onSelect) {
+    this.clearProposal(true);
+    this.editing = { onSelect, selected: null, drag: null };
+    this.setView("plan");
+  }
+
+  stopEdit() {
+    this._select(null);
+    this.editing = null;
+  }
+
+  _pick(e) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hit = this.raycaster.intersectObjects(this.room.children, true)
+      .find((h) => h.object.userData.objId && this.pieces.has(h.object.userData.objId));
+    return hit ? this.pieces.get(hit.object.userData.objId) : null;
+  }
+
+  _floorPoint(e) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const p = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), p)) return null;
+    return { x: p.x + this.W / 2, y: this.D / 2 - p.z };
+  }
+
+  _editDown(e) {
+    if (!this.editing || e.button > 0) return;
+    const piece = this._pick(e);
+    if (!piece) { this._select(null); return; }  // empty floor: let the camera pan
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    this._select(piece);
+    const f = this._floorPoint(e);
+    if (f) this.editing.drag = { piece, dx: f.x - piece.obj.x, dy: f.y - piece.obj.y };
+    this.renderer.domElement.style.cursor = "grabbing";
+  }
+
+  _editMove(e) {
+    const d = this.editing?.drag;
+    if (!d) return;
+    const f = this._floorPoint(e);
+    if (!f) return;
+    const o = d.piece.obj, snap = (v) => Math.round(v / 5) * 5;
+    o.x = Math.min(Math.max(snap(f.x - d.dx), 0), this.W - o.w);
+    o.y = Math.min(Math.max(snap(f.y - d.dy), 0), this.D - o.d);
+    d.piece.group.position.copy(this.P(o.x + o.w / 2, o.y + o.d / 2, o.z || 0));
+  }
+
+  _editUp() {
+    if (!this.editing?.drag) return;
+    this.editing.drag = null;
+    this.renderer.domElement.style.cursor = "grab";
+  }
+
+  _select(piece) {
+    for (const p of this.pieces.values()) p.label.classList.toggle("is-picked", p === piece);
+    if (!this.editing) return;
+    this.editing.selected = piece;
+    this.editing.onSelect?.(piece?.obj || null);
+  }
+
+  _replacePiece(piece) {
+    this.room.remove(piece.group);
+    this._disposeLabels(piece.group);
+    this.pieces.delete(piece.obj.id);
+    const o = piece.obj;
+    return this._addPiece(o, o.movable ? PALETTES.normal : PALETTES.fixed);
+  }
+
+  rotateSelected() {
+    const piece = this.editing?.selected;
+    if (!piece) return;
+    const o = piece.obj, cx = o.x + o.w / 2, cy = o.y + o.d / 2;
+    [o.w, o.d] = [Math.min(o.d, this.W), Math.min(o.w, this.D)];
+    o.facing = { north: "east", east: "south", south: "west", west: "north" }[o.facing] ?? o.facing;
+    o.x = Math.min(Math.max(Math.round((cx - o.w / 2) / 5) * 5, 0), this.W - o.w);
+    o.y = Math.min(Math.max(Math.round((cy - o.d / 2) / 5) * 5, 0), this.D - o.d);
+    this._select(this._replacePiece(piece));
+  }
+
+  removeSelected() {
+    const piece = this.editing?.selected;
+    if (!piece) return;
+    this.data.objects = this.data.objects.filter((o) => o !== piece.obj);
+    this.room.remove(piece.group);
+    this._disposeLabels(piece.group);
+    this.pieces.delete(piece.obj.id);
+    this._select(null);
+  }
+
+  flipRoom() {
+    // Mirror east-west: the usual mistake when a video has sideways frames.
+    const W = this.W, swap = { east: "west", west: "east" };
+    for (const o of this.data.objects) {
+      o.x = W - o.x - o.w;
+      if (swap[o.facing]) o.facing = swap[o.facing];
+    }
+    for (const op of this.data.openings || []) {
+      if (swap[op.wall]) op.wall = swap[op.wall];
+      else op.offset = W - op.offset - op.width;
+    }
+    this.setRoom(this.data);
+    if (this.editing) this._select(null);
   }
 
   _hideTip() {

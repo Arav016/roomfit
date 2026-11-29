@@ -216,8 +216,49 @@ async function showRoom(id, { intro = false, activate = true } = {}) {
     (room.id === "sample"
       ? "Shared sample room. Ask me to change it and you'll get your own private copy."
       : `Measured to about ${Math.round(room.uncertainty_cm)} cm. Only you can see this room.`);
+  $("ticketFix").hidden = room.id === "sample";
+  endEdit();
   if (activate) await api(`/api/rooms/${id}/activate`, { method: "POST" });
 }
+
+// ---- fixing a scan by hand: drag, rotate, remove, flip, then save
+function endEdit() {
+  model.stopEdit();
+  $("editTools").hidden = true;
+  $("ticketActions").hidden = false;
+  $("legend").hidden = false;
+}
+
+$("ticketFix").addEventListener("click", () => {
+  if (!state.room || state.room.id === "sample") return;
+  closeProposal(true);
+  $("editTools").hidden = false;
+  $("ticketActions").hidden = true;
+  $("legend").hidden = true;
+  document.querySelectorAll(".views button").forEach((x) => x.setAttribute("aria-checked", String(x.dataset.view === "plan")));
+  model.startEdit((obj) => {
+    $("editRotate").disabled = $("editRemove").disabled = !obj;
+    $("editHelp").textContent = obj
+      ? `${obj.name}: drag it, or rotate or remove it.`
+      : "Drag pieces to where they really are. Click one to rotate or remove it.";
+  });
+});
+$("editFlip").addEventListener("click", () => model.flipRoom());
+$("editRotate").addEventListener("click", () => model.rotateSelected());
+$("editRemove").addEventListener("click", () => model.removeSelected());
+$("editCancel").addEventListener("click", () => showRoom(state.room.id, { activate: false }));
+$("editSave").addEventListener("click", async () => {
+  const btn = $("editSave");
+  btn.disabled = true;
+  try {
+    await api(`/api/rooms/${state.room.id}`, { method: "PUT", json: model.data });
+    await showRoom(state.room.id, { activate: false });
+  } catch (err) {
+    $("editHelp").textContent = `Couldn't save: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 async function showHero() {
   $("hero").hidden = false;
@@ -535,6 +576,7 @@ $("scanForm").addEventListener("submit", async (e) => {
   const fd = new FormData();
   for (const f of files) fd.append("files", f);
   fd.append("hint", $("scanHint").value);
+  fd.append("layout", $("scanLayout").value);
   fd.append("name", $("scanName").value);
   $("scanGo").disabled = true;
   $("scanProgress").hidden = false;

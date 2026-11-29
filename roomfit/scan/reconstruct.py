@@ -40,9 +40,11 @@ ROOM_SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["frame", "camera_faces", "view", "sees"],
+                "required": ["frame", "turn", "camera_faces", "view", "sees"],
                 "properties": {
                     "frame": {"type": "integer"},
+                    "turn": {"type": "string", "enum": ["start", "same", "left", "right", "around", "unclear"],
+                             "description": "which way the camera turned since the previous frame"},
                     "camera_faces": {"type": "string", "enum": WALL_ENUM + ["unclear"]},
                     "view": {"type": "string", "enum": ["level", "tilted", "sideways", "looking_down", "close_up"]},
                     "sees": {"type": "string", "description": "a few words: the main things in view and where"},
@@ -107,10 +109,10 @@ SYSTEM = """You are a careful interior surveyor. You turn a phone walk-through o
 
 INSTRUCTIONS = """These {n} frames are in order from a phone video walking around one room.
 
-First fill frame_log: for every frame, which wall the camera faces, how it was held, and what it shows. People film casually: the phone is often tilted, turned sideways, raised overhead or pointed down. Mentally rotate those frames so the floor is down before reading them. Frames looking down from above are the best evidence for where things are relative to each other, so lean on them. Close-ups say what an object is, not where it is. Then, in layout_reasoning, connect the frames: follow the walk around the room, and say what stands along each wall and in the middle and what is next to what. Use the same object in several frames to tie views together.
+First fill frame_log: for every frame, which way the camera turned since the previous frame, which wall it faces, how it was held, and what it shows. Track the heading through the walk: compare what each frame shares with the one before, and turn left or right from there instead of guessing each frame on its own. People film casually: the phone is often tilted, turned sideways, raised overhead or pointed down. In a sideways frame, find the floor first: that side is down, which tells you which way the phone was rotated and so which side is the person's left. Getting left and right the wrong way round mirrors the whole room, so check it. Frames looking down from above are the best evidence for where things are relative to each other, so lean on them. Close-ups say what an object is, not where it is. Then, in layout_reasoning, connect the frames: follow the walk around the room, and say what stands along each wall and in the middle and what is next to what. Use the same object in several frames to tie views together.
 
 Then build the floor plan in centimetres with this convention:
-- The wall the camera faces in FRAME 1 is NORTH. East is to its right, south behind the camera, west to its left.
+- The wall with the entrance (the door the person comes in through, usually the first door seen) is SOUTH. Standing in that doorway looking into the room, the far wall is NORTH, your left is WEST and your right is EAST. If no entrance door is visible, the wall the camera faces in frame 1 is NORTH.
 - Origin is the south-west interior corner. x grows east (0 to width_cm), y grows north (0 to depth_cm).
 - Openings: `offset_cm` is measured along the wall from its low end (from x=0 for north/south walls, from y=0 for east/west walls) to the opening's near edge. Use sill_cm 0 for doors. Glass walls count as windows.
 - Objects: axis-aligned footprint boxes. x_cm/y_cm are the west and south edges; size_x_cm/size_y_cm are the extents along x and y. `facing` is the compass direction the usable front faces (a desk against the north wall faces south; a sofa faces where you look when sitting on it). Use "none" for things with no front (round tables, ottomans, plants).
@@ -126,12 +128,12 @@ interior doors ~80-90 cm wide and ~203-210 cm tall; door handles ~95 cm high; ce
 Count repeating units (floor tiles, ceiling tiles, seat cushions, window panes) along each wall to get its length. Explain your anchors in scale_reasoning, and give an honest uncertainty_cm (typically 10-40).
 If parts of the room were not visible, say which in coverage_gaps and make a conservative guess (assume a wall there, not open floor).
 If the video moves through more than one room or floor (walking through a doorway into another room, up stairs, a hallway), set single_room to false, list the other spaces in other_spaces, and model ONLY the room that appears in most frames. Never merge several rooms into one plan.
-{user_hint}
+{user_hint}{layout}
 Return only the JSON."""
 
 CHECK = """Here is your draft plan drawn from above: north is up, x grows to the right (east), y grows up (north). Furniture is labelled by name.
 
-Check it against the frames, piece by piece. For each object, find the frames that show it and confirm which wall it is against, what it stands next to, which way it faces, and that its size matches the things around it. Check the room's proportions against the counted floor tiles and the door. Look for anything that takes floor space but is missing, any duplicates (the same piece seen from two angles counted twice), and alcoves or partitions that should be "structure".
+Check it against the frames, piece by piece. First, stand in the entrance on the south wall and look north: is everything on the correct side, left (west) or right (east)? If the owner described the room, it must match their description. A mirrored plan is the most common mistake. For each object, find the frames that show it and confirm which wall it is against, what it stands next to, which way it faces, and that its size matches the things around it. Check the room's proportions against the counted floor tiles and the door. Look for anything that takes floor space but is missing, any duplicates (the same piece seen from two angles counted twice), and alcoves or partitions that should be "structure".
 
 Return the complete corrected plan in the same format, with an updated frame_log and layout_reasoning. If the draft is right, return it unchanged."""
 
@@ -168,7 +170,7 @@ def _ask(messages: list[dict]):
 
 
 def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None = None,
-                     check: bool = True) -> tuple[Room, str | None]:
+                     check: bool = True, layout: str = "") -> tuple[Room, str | None]:
     """Returns the room, and a warning if the video covered more than one room or floor."""
     if not frames:
         raise ValueError("no frames to reconstruct from")
@@ -176,8 +178,13 @@ def reconstruct_room(frames: list[Frame], user_hint: str = "", name: str | None 
     if user_hint.strip():
         hint = (f"\nThe owner says: \"{user_hint.strip()}\". Treat concrete measurements in it as ground truth "
                 f"and scale everything else to match.")
+    described = ""
+    if layout.strip():
+        described = (f"\nThe owner describes the room as you walk in: \"{layout.strip()}\". They were there, so this is "
+                     f"fact: \"on the left as you walk in\" means the west side and \"on the right\" the east side. "
+                     f"Where the frames are unclear, follow the description.")
     first = {"role": "user", "content": _frame_content(frames) + [
-        {"type": "text", "text": INSTRUCTIONS.format(n=len(frames), user_hint=hint)}]}
+        {"type": "text", "text": INSTRUCTIONS.format(n=len(frames), user_hint=hint, layout=described)}]}
     data, msg = _ask([first])
 
     if check:

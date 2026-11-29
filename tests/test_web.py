@@ -103,7 +103,7 @@ def test_scan_jobs_and_frames_are_private(monkeypatch, tmp_path):
     monkeypatch.setattr(webapp, "run_scan", lambda *args: started.setdefault("args", args))
     job_id = a.post("/api/scan", files={"files": ("room.mp4", b"fake video", "video/mp4")},
                     data={"name": "Bedroom"}).json()["job_id"]
-    assert started["args"][-1] == a.cookies["rf_owner"]  # the scan is tagged with its owner
+    assert started["args"][5] == a.cookies["rf_owner"]  # the scan is tagged with its owner (job, media, hint, name, chat, owner, layout)
     frames = store.get_settings().data_dir / "uploads" / job_id / "frames"
     frames.mkdir(parents=True)
     (frames / "00.jpg").write_bytes(b"\xff\xd8 photo of a's room")
