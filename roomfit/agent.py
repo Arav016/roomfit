@@ -22,7 +22,7 @@ from .llm import create_message, ensure_not_refused, text_of
 from .products import ProductSearchError, check_budget, search_products
 from .products.base import Product, SearchResult
 from .render import render_layout
-from .room import Opening, Room, RoomObject, new_id
+from .room import Room, RoomObject, new_id
 from .samples import SAMPLE_ID
 
 log = logging.getLogger(__name__)
