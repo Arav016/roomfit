@@ -2,6 +2,10 @@
 
 **Live demo: https://roomfit-b6t4f.sprites.app**
 
+[![RoomFit teaser: click to play the 22-second video](docs/teaser.jpg)](docs/teaser.mp4)
+
+*22-second teaser ([docs/teaser.mp4](docs/teaser.mp4)).*
+
 **A personal shopping agent that knows your room.** Film your room on your phone and upload
 it, and RoomFit builds a 3D model of it. Then ask it *"find me a desk under $200"*. It hunts this
 week's Black Friday deals, checks every product against your room with a geometric fit
