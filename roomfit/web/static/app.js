@@ -56,12 +56,18 @@ async function api(path, opts = {}, attempt = 0) {
   if (state.token) headers["X-RoomFit-Token"] = state.token;
   const init = { credentials: "same-origin", ...opts, headers };
   if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
+  // A sleeping Sprite takes a few seconds to answer the first read: say so instead of looking stuck.
+  // (Chats and pictures are slow by nature and show their own progress.)
+  const isRead = !opts.method || opts.method === "GET";
+  const slow = isRead ? setTimeout(() => wakingNotice(true), 1500) : null;
   let res, text = "";
   try {
     res = await fetch(path, init);
     text = await res.text();
   } catch (err) {
     res = null; // network blip
+  } finally {
+    clearTimeout(slow);
   }
   const waking = !res || [502, 503, 504].includes(res.status) || (res.ok && !text.trim());
   // Only safe to repeat reads; a POST may already have run.
