@@ -1,6 +1,6 @@
 # RoomFit
 
-**Live demo: https://roomfit-b6t4f.sprites.app**
+**Watch the demo:** the hosted version is offline for now, so the video below shows RoomFit in action.
 
 [![RoomFit demo video: click to watch on YouTube](https://img.youtube.com/vi/Nlaza4xDwGM/maxresdefault.jpg)](https://youtu.be/Nlaza4xDwGM)
 
