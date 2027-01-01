@@ -102,7 +102,7 @@ The running totals are kept in MongoDB (or in the data folder when `ROOMFIT_LEDG
 | One visitor without a code, per day | $0.30 | `ROOMFIT_VISITOR_CAP_USD` |
 
 People with the access code skip the visitor limits and draw on what's left under the ceiling. Share
-it as a link, `https://<your-space-url>/?code=<code>`, and the page remembers it.
+it as a link, `https://<your-app>.onrender.com/?code=<code>`, and the page remembers it.
 
 Room pictures have their own limits, because they spend image-model credits instead: $0.50 a day in
 all (`ROOMFIT_PICTURE_DAILY_CAP_USD`), 3 pictures per visitor (`ROOMFIT_PICTURES_PER_VISITOR`) and 15
