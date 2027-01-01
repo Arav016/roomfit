@@ -1,7 +1,7 @@
 """Where the spend totals live, so the caps survive restarts.
 
 With ROOMFIT_LEDGER_URI set (a MongoDB address), each ledger is one document in the
-database's `ledgers` collection. Hosts such as Hugging Face Spaces wipe local files
+database's `ledgers` collection. Hosts such as Render's free plan wipe local files
 on every restart, and a spending cap that resets with them isn't a cap.
 
 Without it, each ledger is a JSON file in DATA_DIR, which is fine on your own computer.

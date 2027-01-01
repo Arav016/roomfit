@@ -1,0 +1,20 @@
+# Render Blueprint: New -> Blueprint, pick this repo, then fill in the secrets it asks for.
+# The free plan sleeps after 15 minutes without visitors and wipes its files on restart,
+# which is why the spend totals live in MongoDB (ROOMFIT_LEDGER_URI).
+services:
+  - type: web
+    name: roomfit
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ROOMFIT_LEDGER_URI
+        sync: false
+      - key: ROOMFIT_ACCESS_TOKEN
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

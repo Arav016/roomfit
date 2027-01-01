@@ -1,6 +1,6 @@
 """Tiny JSON-on-disk persistence for rooms, scans and chats.
 
-On hosts that wipe files on restart (Hugging Face Spaces), these go with them, which
+On hosts that wipe files on restart (Render's free plan), these go with them, which
 is fine for a demo: the sample room ships with the app and visitors can scan again.
 The spend totals are the one thing that must survive, so they live in ledger.py.
 

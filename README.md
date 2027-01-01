@@ -23,7 +23,7 @@ my room** paints the product into a real frame of your own video, at its real si
 widest view of that spot, with more angles on request.
 
 Built for [Fly.io Hacksgiving 2026](https://fly.io/hacksgiving/). It now runs on
-**Hugging Face Spaces** and calls Claude with an Anthropic API key. The room pictures use an
+**Render's free plan** and calls Claude with an Anthropic API key. The room pictures use an
 image-editing model through OpenRouter (optional).
 
 ---
@@ -60,23 +60,24 @@ image-editing model through OpenRouter (optional).
 
 ---
 
-## Deploy to Hugging Face Spaces
+## Deploy to Render
 
-RoomFit runs as a Docker Space on the free CPU hardware. A GitHub Action copies the repo to the
-Space on every push to `main`.
+RoomFit runs on Render's free plan, built from the [Dockerfile](Dockerfile).
+[render.yaml](render.yaml) describes the service, and every push to `main` redeploys it. The free
+plan sleeps after 15 minutes without visitors, so the first visit after a quiet spell takes about
+a minute.
 
 ### 1. A database for the spend totals
 
-A Space wipes its files on every restart, so the spending caps need somewhere lasting. Create a
-free MongoDB Atlas cluster, a database user, and an IP access entry for `0.0.0.0/0` (Spaces have no
-fixed address). Copy the connection string and put the database name after `.net/`:
+The free plan wipes its files on every restart, so the spending caps need somewhere lasting.
+Create a free MongoDB Atlas cluster, a database user, and an IP access entry for `0.0.0.0/0` (Render
+has no fixed address). Copy the connection string and put the database name after `.net/`:
 `mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/roomfit?retryWrites=true&w=majority`.
 
-### 2. Create the Space
+### 2. Create the service
 
-On huggingface.co: **New → Space**, SDK **Docker** (Blank), hardware **CPU basic**, public. Under
-**Settings → Variables and secrets**, add these secrets (see [.env.example](.env.example) for all
-options):
+On render.com: **New → Blueprint**, pick this repo, and fill in the secrets it asks for (see
+[.env.example](.env.example) for all options):
 
 | Secret | What it is |
 | --- | --- |
@@ -85,13 +86,7 @@ options):
 | `ROOMFIT_ACCESS_TOKEN` | Optional access code that lifts the visitor limits |
 | `OPENROUTER_API_KEY` | Optional: turns on "See it in my room" |
 
-### 3. Connect GitHub
-
-Create a Hugging Face access token with write access to the Space. In the GitHub repo, under
-**Settings → Secrets and variables → Actions**, add it as the secret `HF_TOKEN`, and add the
-variable `HF_SPACE` with the Space's name, such as `your-username/roomfit`. The next push to `main`
-(or **Actions → Sync to Hugging Face Space → Run workflow**) deploys it. The app is at
-`https://<your-username>-roomfit.hf.space`.
+Click **Apply**. The app is at the `https://….onrender.com` address Render shows.
 
 ### Spending limits
 

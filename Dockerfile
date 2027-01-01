@@ -1,5 +1,5 @@
-# RoomFit on Hugging Face Spaces (Docker SDK). Spaces route traffic to port 7860
-# and run the container as user 1000.
+# RoomFit in a container (Render's free plan builds and runs this).
+# The host sets PORT; 8080 is the fallback for running it yourself.
 FROM python:3.12-slim
 
 RUN apt-get update \
@@ -17,6 +17,6 @@ WORKDIR /home/user/app
 COPY --chown=user . .
 RUN pip install --no-cache-dir --user .
 
-EXPOSE 7860
-CMD ["uvicorn", "roomfit.web.app:app", "--host", "0.0.0.0", "--port", "7860", \
-     "--proxy-headers", "--forwarded-allow-ips=*"]
+EXPOSE 8080
+CMD uvicorn roomfit.web.app:app --host 0.0.0.0 --port ${PORT:-8080} \
+    --proxy-headers --forwarded-allow-ips='*'

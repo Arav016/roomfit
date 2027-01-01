@@ -1,5 +1,6 @@
 .git
 .github
+render.yaml
 .venv
 venv
 data
