@@ -1,10 +1,8 @@
-"""Product discovery through the Sprites Apify connector.
+"""Product discovery through an Apify actor (set ROOMFIT_PRODUCT_SOURCE=apify and APIFY_TOKEN).
 
 An Apify actor (Google Search Scraper by default) finds current deal pages.
 Claude then opens those exact URLs to read dimensions and prices, reusing the
-web extractor's strict schema. Calls go to the gateway URL with no
-Authorization header: the Sprite's request signature unlocks the Apify token
-stored in the Fly.io org.
+web extractor's strict schema.
 """
 
 from __future__ import annotations
@@ -16,20 +14,21 @@ import os
 import httpx
 
 from ..config import get_settings
-from ..llm import create_message, discover_gateway, ensure_not_refused, model_for, web_tools
+from ..llm import create_message, ensure_not_refused, model_for, web_tools
 from .base import ProductSearchError, SearchResult
 from .web import FETCH_USES, MAX_PAGE_TOKENS, REPORT_TOOL, SYSTEM, _parse
 
 log = logging.getLogger(__name__)
 
 
-def _apify_base() -> str:
-    s = get_settings()
-    base = s.apify_gateway_url or discover_gateway("apify")
-    if not base:
-        raise ProductSearchError("The Apify connector isn't set up. Add it in the Fly.io dashboard, or set "
-                                 "APIFY_GATEWAY_URL.")
-    return base.rstrip("/")
+APIFY_API = "https://api.apify.com"
+
+
+def _apify_headers() -> dict:
+    token = os.environ.get("APIFY_TOKEN")
+    if not token:
+        raise ProductSearchError("Apify search isn't set up. Set APIFY_TOKEN, or use ROOMFIT_PRODUCT_SOURCE=web.")
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _actor_input(query: str) -> dict:
@@ -41,8 +40,9 @@ def _actor_input(query: str) -> dict:
 
 def find_urls(query: str, limit: int = 12) -> list[dict]:
     s = get_settings()
-    url = f"{_apify_base()}/v2/acts/{s.apify_actor}/run-sync-get-dataset-items"
-    resp = httpx.post(url, params={"timeout": 120}, json=_actor_input(query), timeout=180)
+    url = f"{APIFY_API}/v2/acts/{s.apify_actor}/run-sync-get-dataset-items"
+    resp = httpx.post(url, params={"timeout": 120}, json=_actor_input(query), headers=_apify_headers(),
+                      timeout=180)
     if resp.status_code >= 400:
         raise ProductSearchError(f"Apify actor {s.apify_actor} failed ({resp.status_code}): {resp.text[:200]}")
     items = resp.json()

@@ -39,10 +39,7 @@ class Settings:
     search_model: str
     scan_model: str
     fallbacks: bool
-    anthropic_gateway_url: str | None
-    sprites_gateway_list_url: str
     product_source: str
-    apify_gateway_url: str | None
     apify_actor: str
     walkway_cm: float
     over_budget_tolerance: float
@@ -63,10 +60,7 @@ def get_settings() -> Settings:
         search_model=env("ROOMFIT_SEARCH_MODEL", "claude-sonnet-5-5"),
         scan_model=env("ROOMFIT_SCAN_MODEL", "claude-sonnet-5-5"),
         fallbacks=_flag("ROOMFIT_FALLBACKS", True),
-        anthropic_gateway_url=env("ANTHROPIC_GATEWAY_URL") or None,
-        sprites_gateway_list_url=env("SPRITES_GATEWAY_LIST_URL", "https://api.sprites.dev/v1/gateway/list"),
         product_source=env("ROOMFIT_PRODUCT_SOURCE", "web").lower(),
-        apify_gateway_url=env("APIFY_GATEWAY_URL") or None,
         apify_actor=env("APIFY_ACTOR", "apify~google-search-scraper"),
         walkway_cm=float(env("ROOMFIT_WALKWAY_CM", "60")),
         over_budget_tolerance=float(env("ROOMFIT_OVER_BUDGET_TOLERANCE", "0.15")),

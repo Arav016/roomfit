@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import budget, preview, store
+from .. import budget, ledger, preview, store
 from ..agent import run_agent
 from ..config import get_settings
 from ..llm import LLMNotConfigured, Refused
@@ -30,7 +30,6 @@ from ..render import render_room
 from ..room import Room
 from ..samples import SAMPLE_ID, sample_bedroom
 from ..scan.pipeline import run_scan
-from ..sprite import keep_awake, on_sprite
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger("roomfit")
@@ -136,7 +135,7 @@ def index(request: Request) -> HTMLResponse:
 @app.get("/api/health")
 def health() -> dict:
     s = get_settings()
-    return {"ok": True, "on_sprite": on_sprite(), "product_source": s.product_source,
+    return {"ok": True, "ledger": ledger.backend(), "product_source": s.product_source,
             "models": {"agent": s.agent_model, "search": s.search_model, "scan": s.scan_model},
             "codes_enabled": bool(os.environ.get("ROOMFIT_ACCESS_TOKEN"))}
 
@@ -320,7 +319,7 @@ def chat(body: ChatIn, owner: str = Depends(owner_id), level: str = Depends(tier
     if blocked:
         return {"text": blocked, "paused": True, "tier": level, "layouts": [], "room_id": None, "cards": []}
     try:
-        with keep_awake("roomfit-chat"), budget.spending_as(owner, level):
+        with budget.spending_as(owner, level):
             reply = run_agent(_chat_key(owner), msg[:4000], owner=owner,
                               room_id=_my_room_id(owner, body.room_id))
     except budget.BudgetExceeded as exc:
@@ -355,7 +354,7 @@ def layout_photo(layout_id: str, view: int = Query(0, ge=0, le=5), owner: str = 
     if why:
         return {"error": why, "paused": True, "tier": level}
     try:
-        with keep_awake("roomfit-photo"), budget.spending_as(owner, level):
+        with budget.spending_as(owner, level):
             return preview.make_preview(layout_id, owner, view)
     except (preview.PreviewError, budget.BudgetExceeded) as exc:
         return {"error": str(exc)}

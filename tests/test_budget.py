@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from roomfit import agent, budget
+from roomfit import agent, budget, ledger
 from roomfit.config import get_settings
 
 
@@ -83,9 +83,9 @@ def test_total_cap_stops_spending_across_days(monkeypatch):
     spend("judge", "code", 1.5)
     assert budget.check("judge", "code", 0.6) == budget.SPENT
     # A new day resets the daily caps but not the all-time total.
-    data = json.loads(budget._path().read_text(encoding="utf-8"))
+    data = json.loads(ledger._path("spend").read_text(encoding="utf-8"))
     data["day"] = "2000-01-01"
-    budget._path().write_text(json.dumps(data), encoding="utf-8")
+    ledger._path("spend").write_text(json.dumps(data), encoding="utf-8")
     assert budget.status("judge", "code")["spent_today"] == 0
     assert budget.check("judge", "code", 0.6) == budget.SPENT
     spend("judge", "code", 0.6)

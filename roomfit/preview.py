@@ -28,7 +28,8 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from . import store
+from . import ledger, store
+from .ledger import LedgerUnavailable
 from .config import get_settings
 from .llm import create_message, ensure_not_refused, text_of
 
@@ -55,22 +56,41 @@ def _cap(name: str, default: float) -> float:
         return default
 
 
-def _ledger_path() -> Path:
-    return get_settings().data_dir / "picture_spend.json"
+# Pictures that were paid for but couldn't be saved to the ledger yet.
+_unsaved: list[tuple[str, float]] = []
 
 
 def _ledger() -> dict:
     today = time.strftime("%Y-%m-%d", time.gmtime())
-    try:
-        data = json.loads(_ledger_path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        data = {}
+    data = ledger.read("picture_spend")  # raises LedgerUnavailable
     return data if data.get("day") == today else {"day": today, "total": 0.0, "pictures": {}}
+
+
+def _flush_locked() -> bool:
+    if not _unsaved:
+        return True
+    try:
+        data = _ledger()
+        for owner, usd in _unsaved:
+            data["total"] = round(data["total"] + usd, 5)
+            data["pictures"][owner] = data["pictures"].get(owner, 0) + 1
+        ledger.write("picture_spend", data)
+    except LedgerUnavailable as exc:
+        log.warning("Picture spend not saved yet: %s", exc)
+        return False
+    _unsaved.clear()
+    return True
 
 
 def blocked(owner: str, tier: str) -> str | None:
     """None if this visitor may make another picture today, else why not."""
-    data = _ledger()
+    try:
+        with _lock:
+            if not _flush_locked():
+                raise LedgerUnavailable("earlier pictures haven't been saved yet")
+            data = _ledger()
+    except LedgerUnavailable:
+        return "RoomFit can't check its picture budget right now. Try again in a few minutes."
     if data["total"] + PICTURE_ESTIMATE > _cap("ROOMFIT_PICTURE_DAILY_CAP_USD", 0.50):
         return "RoomFit has made today's share of room pictures. Try again after midnight UTC."
     limit = _cap("ROOMFIT_PICTURES_PER_CODE", 15) if tier == "code" else _cap("ROOMFIT_PICTURES_PER_VISITOR", 3)
@@ -81,11 +101,8 @@ def blocked(owner: str, tier: str) -> str | None:
 
 def _record(owner: str, usd: float) -> None:
     with _lock:
-        data = _ledger()
-        data["total"] = round(data["total"] + usd, 5)
-        data["pictures"][owner] = data["pictures"].get(owner, 0) + 1
-        _ledger_path().parent.mkdir(parents=True, exist_ok=True)
-        _ledger_path().write_text(json.dumps(data), encoding="utf-8")
+        _unsaved.append((owner, usd))
+        _flush_locked()
 
 
 # --- the frames from the room's scan ---------------------------------------------
@@ -173,10 +190,7 @@ def pick_views(frames: list[Path], plan_png: bytes, item: str, where: str) -> li
 # --- painting the item in ----------------------------------------------------------
 
 def _openrouter() -> tuple[str, dict]:
-    """Where to send image requests, and the auth header. A Sprites Custom API connector wins if set."""
-    gateway = os.environ.get("OPENROUTER_GATEWAY_URL")
-    if gateway:
-        return gateway.rstrip("/"), {}
+    """Where to send image requests, and the auth header."""
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise PreviewError("Room pictures aren't set up on this server yet.")

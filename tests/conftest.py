@@ -30,7 +30,14 @@ def _isolated_data_dir(tmp_path, monkeypatch):
     """Every test gets its own DATA_DIR so nothing touches ./data."""
     from roomfit import config
 
+    from roomfit import budget, ledger, preview
+
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("ROOMFIT_LEDGER_URI", raising=False)  # spend totals go to files in tests
     config.get_settings.cache_clear()
+    ledger._collection.cache_clear()
+    budget._unsaved.clear()
+    preview._unsaved.clear()
     yield
     config.get_settings.cache_clear()
+    getattr(ledger._collection, "cache_clear", lambda: None)()  # a test may have swapped it out

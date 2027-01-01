@@ -37,8 +37,8 @@ $("agent").addEventListener("transitionend", updateInsets);
 
 // ------------------------------------------------------------------ api
 
-// The Sprite sleeps when idle. While it wakes, its front door can answer with an
-// empty body or a 502/503 for a few seconds, so wait and try again.
+// The server may be waking up after a quiet spell. Meanwhile the host can answer with
+// an empty body or a 502/503 for a few seconds, so wait and try again.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAKE_TRIES = 8;
 
@@ -56,7 +56,7 @@ async function api(path, opts = {}, attempt = 0) {
   if (state.token) headers["X-RoomFit-Token"] = state.token;
   const init = { credentials: "same-origin", ...opts, headers };
   if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
-  // A sleeping Sprite takes a few seconds to answer the first read: say so instead of looking stuck.
+  // A waking server takes a few seconds to answer the first read: say so instead of looking stuck.
   // (Chats and pictures are slow by nature and show their own progress.)
   const isRead = !opts.method || opts.method === "GET";
   const slow = isRead ? setTimeout(() => wakingNotice(true), 1500) : null;

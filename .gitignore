@@ -19,7 +19,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Production env uploaded to the Sprite by deploy.sh
+# Production keys kept on your computer (the host holds its own copy)
 .env.sprite
 
 # Local screen recordings and test videos

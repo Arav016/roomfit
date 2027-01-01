@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+venv
+data
+tests
+docs
+brag-output
+**/__pycache__
+*.egg-info
+.pytest_cache
+.env
+.env.*
+!.env.example
+*.mp4
+!roomfit/web/static/teaser.mp4
