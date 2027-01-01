@@ -76,3 +76,18 @@ def test_chat_pauses_without_calling_claude(monkeypatch):
     assert r["paused"] and r["tier"] == "public" and r["text"] == budget.VISITOR_DONE
     assert not called
     assert c.post("/api/scan", files={"files": ("a.mp4", b"x")}).status_code == 429
+
+
+def test_total_cap_stops_spending_across_days(monkeypatch):
+    monkeypatch.setenv("ROOMFIT_TOTAL_CAP_USD", "2")
+    spend("judge", "code", 1.5)
+    assert budget.check("judge", "code", 0.6) == budget.SPENT
+    # A new day resets the daily caps but not the all-time total.
+    data = json.loads(budget._path().read_text(encoding="utf-8"))
+    data["day"] = "2000-01-01"
+    budget._path().write_text(json.dumps(data), encoding="utf-8")
+    assert budget.status("judge", "code")["spent_today"] == 0
+    assert budget.check("judge", "code", 0.6) == budget.SPENT
+    spend("judge", "code", 0.6)
+    with pytest.raises(budget.BudgetExceeded):
+        budget.guard()

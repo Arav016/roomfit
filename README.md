@@ -101,14 +101,16 @@ ROOMFIT_PRODUCT_SOURCE=web
 OPENROUTER_API_KEY=sk-or-...                      # optional: turns on "See it in my room"
 ```
 
-The site is open to anyone, so Claude spend is capped per day (estimated at list prices, reset at
-midnight UTC):
+The site is open to anyone, so Claude spend is capped (estimated at list prices). The all-time cap
+keeps prepaid credit from running out under steady traffic; the daily caps reset at midnight UTC.
+The running totals are kept in `spend.json` in the data folder, so that folder must survive restarts:
 
 | Limit | Default | Setting |
 | --- | --- | --- |
-| Everyone together (hard ceiling) | $5.00 | `ROOMFIT_DAILY_CAP_USD` |
-| Visitors without a code, together | $3.50 | `ROOMFIT_PUBLIC_CAP_USD` |
-| One visitor without a code | $1.00 | `ROOMFIT_VISITOR_CAP_USD` |
+| All-time total, across every day (never resets) | $15.00 | `ROOMFIT_TOTAL_CAP_USD` |
+| Everyone together, per day | $1.50 | `ROOMFIT_DAILY_CAP_USD` |
+| Visitors without a code, together, per day | $0.75 | `ROOMFIT_PUBLIC_CAP_USD` |
+| One visitor without a code, per day | $0.30 | `ROOMFIT_VISITOR_CAP_USD` |
 
 People with the access code skip the visitor limits and draw on what's left under the ceiling. Share
 it as a link, `https://<your-sprite>/?code=<code>`, and the page remembers it.
